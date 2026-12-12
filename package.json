@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Fashionista: Private iMessage closet & occasion-based outfit stylist for Merry Shipmas (Linq One Text Away)",
   "scripts": {
-    "start": "node src/server.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
     "test": "node --test test/*.test.js"
   }
 }
