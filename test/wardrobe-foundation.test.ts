@@ -232,6 +232,16 @@ class InMemoryClosetRepository implements ClosetRepository {
     }
   }
 
+  async markOutfitSkipped(params: {
+    outfitLogId: string;
+    userHash: string;
+  }): Promise<void> {
+    const log = this.outfitLogs.find(
+      (l) => l.id === params.outfitLogId && l.userHash === params.userHash,
+    );
+    if (log) log.accepted = false;
+  }
+
   async getItemsByIds(userHash: string, itemIds: string[]): Promise<ClosetItemRecord[]> {
     return this.items.filter(
       (item) => item.userHash === userHash && itemIds.includes(item.id),
@@ -1705,5 +1715,206 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     assert.equal(second.deduplicated, true);
     assert.equal(second.items.length, 1);
     assert.equal(visionCalls, 1);
+  });
+
+  it("handles 'skip' negative feedback, exposes GET /api/closet with cooldown status, and renders telemetry + closet UI", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "fashionista-step2-"));
+    tempDirs.push(tmpDir);
+
+    const storage = new LocalStorageProvider({
+      baseDir: tmpDir,
+      publicBaseUrl: "http://localhost:3000/cutouts",
+    });
+    const repo = new InMemoryClosetRepository();
+    const userHash = hashUserId("step2@example.com", "step2-secret");
+    const vec = makeDeterministicVector(7, 1536);
+
+    const shirtUrl = await storage.uploadCutout(
+      await createTransparentGarmentPng("#1e3a8a"),
+      `${userHash}/top.png`,
+    );
+    const pantsUrl = await storage.uploadCutout(
+      await createTransparentGarmentPng("#374151"),
+      `${userHash}/bottom.png`,
+    );
+
+    const inserted = await repo.insertItemsTransactionally([
+      {
+        userHash,
+        sourceImageUrl: shirtUrl,
+        cutoutImageUrl: shirtUrl,
+        category: "top",
+        formality: 3,
+        weatherTags: ["mild"],
+        metadata: {
+          sub_type: "navy poplin shirt",
+          colors: ["navy"],
+          pattern: "solid",
+          fabric: "cotton",
+          style_tags: ["smart"],
+          bbox: [0.1, 0.1, 0.5, 0.9],
+        },
+        searchText: "top: navy poplin shirt",
+        embedding: vec,
+      },
+      {
+        userHash,
+        sourceImageUrl: pantsUrl,
+        cutoutImageUrl: pantsUrl,
+        category: "bottom",
+        formality: 3,
+        weatherTags: ["mild"],
+        metadata: {
+          sub_type: "grey wool trousers",
+          colors: ["grey"],
+          pattern: "solid",
+          fabric: "wool",
+          style_tags: ["smart"],
+          bbox: [0.5, 0.2, 0.9, 0.8],
+        },
+        searchText: "bottom: grey wool trousers",
+        embedding: vec,
+      },
+    ]);
+
+    const capturedAvoidIds: string[][] = [];
+    const mockOpenAI = {
+      chat: {
+        completions: {
+          create: async (params: { messages: Array<{ content: string }> }) => {
+            const payload = JSON.parse(params.messages[1]!.content) as {
+              avoidRecentlySkippedIds?: string[];
+            };
+            capturedAvoidIds.push(payload.avoidRecentlySkippedIds ?? []);
+            return {
+              model: "mock-stylist-model",
+              usage: { completion_tokens: 80 },
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      selectedIds: {
+                        top: inserted[0]!.id,
+                        bottom: inserted[1]!.id,
+                        dress: null,
+                        shoes: null,
+                        outerwear: null,
+                        accessory: null,
+                      },
+                      suggestedLines: [
+                        "Navy poplin shirt pairs cleanly with grey wool trousers.",
+                        "Balanced proportions for a mild evening.",
+                      ],
+                      swapOptions: [],
+                      missingPiece: null,
+                    }),
+                  },
+                },
+              ],
+            };
+          },
+        },
+      },
+      embeddings: {
+        create: async () => ({
+          model: "Qwen/Qwen3-Embedding-8B",
+          usage: { total_tokens: 10 },
+          data: [{ embedding: vec }],
+        }),
+      },
+    } as unknown as OpenAICompatibleClient;
+
+    const embedder = new NebiusEmbeddingProvider({
+      client: mockOpenAI,
+      model: "Qwen/Qwen3-Embedding-8B",
+      dimensions: 1536,
+    });
+    const planner = new NebiusOutfitPlanner({
+      client: mockOpenAI,
+      model: "mock-stylist-model",
+      embeddingProvider: embedder,
+      closetRepository: repo,
+      weatherProvider: {
+        getWeatherContext: async (city) => ({
+          city,
+          tempC: 18,
+          feelsLikeC: 18,
+          precipProb: 0,
+          conditionLabel: "Clear",
+          weatherTag: "mild",
+        }),
+      },
+    });
+    const app = createWardrobeApp({
+      visionTagger: new NebiusVisionTagger({ client: mockOpenAI, model: "mock-vision" }),
+      cutoutProcessor: new SharpCutoutProcessor({ storage }),
+      embeddingProvider: embedder,
+      closetRepository: repo,
+      outfitPlanner: planner,
+      outfitCardComposer: new SharpOutfitCardComposer({
+        storage,
+        localCutoutsDir: tmpDir,
+        localPublicBaseUrl: "http://localhost:3000/cutouts",
+      }),
+      localCutoutsDir: tmpDir,
+    });
+
+    // 1. Recommend outfit, then user says "skip"
+    const r1 = await app.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userHash, text: "dinner" }),
+    });
+    assert.equal(r1.status, 200);
+    assert.deepEqual(capturedAvoidIds[0], []);
+
+    const skipRes = await app.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userHash, text: "skip" }),
+    });
+    assert.equal(skipRes.status, 200);
+    const skipBody = (await skipRes.json()) as { mode: string; skippedItemIds: string[] };
+    assert.equal(skipBody.mode, "outfit_skipped");
+    assert.equal(skipBody.skippedItemIds.length, 2);
+    assert.equal(repo.outfitLogs[0]?.accepted, false);
+
+    // Next recommendation receives recently skipped item IDs to avoid repeating
+    await app.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userHash, text: "another dinner idea" }),
+    });
+    assert.equal(capturedAvoidIds[1]?.length, 2);
+
+    // 2. Lock wear on top, then verify GET /api/closet reports inCooldown on hero top
+    await app.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userHash, text: "wear" }),
+    });
+    const closetRes = await app.request(`/api/closet?userHash=${userHash}`);
+    assert.equal(closetRes.status, 200);
+    const closetBody = (await closetRes.json()) as {
+      ok: boolean;
+      total: number;
+      items: Array<{ category: string; wearCount: number; inCooldown: boolean }>;
+    };
+    assert.equal(closetBody.ok, true);
+    assert.equal(closetBody.total, 2);
+    const topItem = closetBody.items.find((i) => i.category === "top")!;
+    const bottomItem = closetBody.items.find((i) => i.category === "bottom")!;
+    assert.equal(topItem.wearCount, 1);
+    assert.equal(topItem.inCooldown, true);
+    assert.equal(bottomItem.wearCount, 1);
+    assert.equal(bottomItem.inCooldown, false);
+
+    // 3. Companion UI renders telemetry pill and My Private Closet grid
+    const homeRes = await app.request("/");
+    assert.equal(homeRes.status, 200);
+    const html = await homeRes.text();
+    assert.match(html, /id="telemetry-pill"/);
+    assert.match(html, /id="closet-grid"/);
+    assert.match(html, /My Private Closet/);
   });
 });

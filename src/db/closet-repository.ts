@@ -465,6 +465,56 @@ export class PgClosetRepository implements ClosetRepository {
     }
   }
 
+  async markOutfitSkipped(params: {
+    outfitLogId: string;
+    userHash: string;
+  }): Promise<void> {
+    const validHash = UserHashSchema.parse(params.userHash);
+    await this.pool.query(
+      `UPDATE outfit_logs SET accepted = false WHERE id = $1::uuid AND user_hash = $2`,
+      [params.outfitLogId, validHash],
+    );
+  }
+
+  async findVisuallySimilarItems(params: {
+    userHash: string;
+    visualEmbedding: number[];
+    limit?: number;
+  }): Promise<CandidateClosetItem[]> {
+    const validHash = UserHashSchema.parse(params.userHash);
+    const vectorLiteral = formatPgVector(params.visualEmbedding);
+    const limit = Math.max(1, Math.min(50, params.limit ?? 12));
+    const res = await this.pool.query<RawClosetItemRow>(
+      `
+      SELECT
+        id,
+        user_hash,
+        source_image_url,
+        cutout_image_url,
+        category,
+        formality,
+        weather_tags,
+        metadata,
+        search_text,
+        embedding::text AS embedding,
+        visual_embedding::text AS visual_embedding,
+        wear_count,
+        last_worn_at,
+        created_at,
+        (visual_embedding <=> $2::vector) AS distance
+      FROM closet_items
+      WHERE user_hash = $1 AND visual_embedding IS NOT NULL
+      ORDER BY visual_embedding <=> $2::vector ASC
+      LIMIT $3
+      `,
+      [validHash, vectorLiteral, limit],
+    );
+    return res.rows.map((row) => ({
+      ...mapClosetRow(row),
+      distance: Number(row.distance ?? 0),
+    }));
+  }
+
   async getItemsByIds(userHash: string, itemIds: string[]): Promise<ClosetItemRecord[]> {
     const validHash = UserHashSchema.parse(userHash);
     if (itemIds.length === 0) return [];

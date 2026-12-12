@@ -16,6 +16,7 @@ export interface StylistTurnTelemetry {
     | "ingest_photos"
     | "instant_swap"
     | "wear_lock"
+    | "outfit_skipped"
     | "trip_capsule"
     | "outfit_recommend";
   renderMs?: number;
@@ -72,6 +73,16 @@ export async function handleStylistMessage(
       outfitLogId: enriched.outfitLogId,
       telemetry: {
         mode: "wear_lock",
+      },
+    };
+  }
+
+  if (enriched.mode === "outfit_skipped") {
+    return {
+      text: enriched.suggestedText,
+      outfitLogId: enriched.outfitLogId,
+      telemetry: {
+        mode: "outfit_skipped",
       },
     };
   }

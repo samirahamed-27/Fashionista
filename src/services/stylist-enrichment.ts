@@ -65,6 +65,13 @@ export type StylistEnrichmentResult =
       telemetry: EnrichmentTelemetry;
     }
   | {
+      mode: "outfit_skipped";
+      outfitLogId?: string;
+      skippedItemIds: string[];
+      suggestedText: string;
+      telemetry: EnrichmentTelemetry;
+    }
+  | {
       mode: "trip_capsule";
       capsuleId: string;
       city: string;
@@ -352,6 +359,35 @@ export class StylistEnrichmentService {
         mode: "wear_locked",
         outfitLogId: latest.id,
         suggestedText: "Locked in. I'll rotate these out for the next couple days.",
+        telemetry: {},
+      };
+    }
+
+    // 3b. Negative feedback ("skip" / "dislike" / "pass" / "nope")
+    if (/^(skip|dislike|pass|nope)$/i.test(trimmed)) {
+      const latest = await this.deps.closetRepository.getLatestOutfitLog(userHash);
+      if (!latest || latest.itemIds.length === 0) {
+        return {
+          mode: "outfit_skipped",
+          skippedItemIds: [],
+          suggestedText: "No recent outfit to skip. Tell me what occasion you're dressing for!",
+          telemetry: {},
+        };
+      }
+
+      if (this.deps.closetRepository.markOutfitSkipped) {
+        await this.deps.closetRepository.markOutfitSkipped({
+          outfitLogId: latest.id,
+          userHash,
+        });
+      }
+
+      return {
+        mode: "outfit_skipped",
+        outfitLogId: latest.id,
+        skippedItemIds: latest.itemIds,
+        suggestedText:
+          "Got it—skipped that combo and noted your feedback. Text a new vibe or reply 1/2 to swap pieces!",
         telemetry: {},
       };
     }

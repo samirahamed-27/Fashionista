@@ -112,6 +112,13 @@ export interface EmbeddingProvider {
   embedText(text: string): Promise<NebiusResult<number[]>>;
 }
 
+export interface VisualEmbeddingProvider {
+  embedImage(input: {
+    imageBuffer?: Buffer;
+    imageUrl?: string;
+  }): Promise<NebiusResult<number[]>>;
+}
+
 export interface ClosetItemMetadata {
   sub_type: string;
   colors: string[];
@@ -327,6 +334,15 @@ export interface ClosetRepository {
     userHash: string;
     itemIds: string[];
   }): Promise<void>;
+  markOutfitSkipped?(params: {
+    outfitLogId: string;
+    userHash: string;
+  }): Promise<void>;
+  findVisuallySimilarItems?(params: {
+    userHash: string;
+    visualEmbedding: number[];
+    limit?: number;
+  }): Promise<CandidateClosetItem[]>;
   getItemsByIds(userHash: string, itemIds: string[]): Promise<ClosetItemRecord[]>;
   findItemsBySourceUrl?(
     userHash: string,

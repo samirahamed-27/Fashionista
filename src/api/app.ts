@@ -10,6 +10,7 @@ import { StripePassService, buildProClosetAudit } from "../services/stripe.js";
 import { StylistEnrichmentService } from "../services/stylist-enrichment.js";
 import { handleStylistMessage } from "../services/stylist-turn.js";
 import {
+  HERO_CATEGORIES,
   UserHashSchema,
   type ClosetRepository,
   type CutoutProcessor,
@@ -138,6 +139,47 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
 
   app.get("/api/turns", (c) => {
     return c.json({ turns: [...recentTurns] });
+  });
+
+  app.get("/api/closet", async (c) => {
+    const rawUserHash = c.req.query("userHash");
+    const chatId = c.req.query("chatId");
+    if (!rawUserHash && !chatId) {
+      return c.json({ ok: false, error: "Provide userHash or chatId" }, 400);
+    }
+
+    const resolvedHash = rawUserHash
+      ? UserHashSchema.safeParse(rawUserHash)
+      : { success: true as const, data: hashUserId(chatId!) };
+
+    if (!resolvedHash.success) {
+      return c.json({ ok: false, error: "Invalid userHash" }, 400);
+    }
+
+    const userHash = resolvedHash.data;
+    const rawItems = await deps.closetRepository.getAllUserItems(userHash);
+    const cooldownCutoff = Date.now() - 2 * 86_400_000;
+
+    return c.json({
+      ok: true,
+      userHash,
+      total: rawItems.length,
+      items: rawItems.map((item) => ({
+        id: item.id,
+        category: item.category,
+        sub_type: item.metadata.sub_type,
+        colors: item.metadata.colors,
+        fabric: item.metadata.fabric,
+        formality: item.formality,
+        weatherTags: item.weatherTags,
+        cutoutImageUrl: item.cutoutImageUrl,
+        wearCount: item.wearCount,
+        lastWornAt: item.lastWornAt ? item.lastWornAt.toISOString() : null,
+        inCooldown:
+          (HERO_CATEGORIES as readonly string[]).includes(item.category) &&
+          Boolean(item.lastWornAt && item.lastWornAt.getTime() >= cooldownCutoff),
+      })),
+    });
   });
 
   app.post("/v1/wardrobe/ingest", async (c) => {

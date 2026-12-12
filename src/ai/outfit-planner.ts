@@ -449,8 +449,17 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
       weatherContext,
     );
 
-    const embedResult = await this.embeddingProvider.embedText(occasionQuery);
+    const [embedResult, latestLog] = await Promise.all([
+      this.embeddingProvider.embedText(occasionQuery),
+      this.closetRepository.getLatestOutfitLog(userHash),
+    ]);
     const heroCooldownDays = input.excludeRecentlyWornDays ?? 2;
+    const recentlySkippedItemIds =
+      latestLog &&
+      latestLog.accepted === false &&
+      Date.now() - latestLog.createdAt.getTime() < 24 * 3600_000
+        ? latestLog.itemIds
+        : [];
 
     // 1. Primary query: hard 48h cooldown on hero pieces (top, dress, outerwear) + weatherTag
     let candidates = await this.closetRepository.findCandidateItems({
@@ -632,6 +641,7 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
                 occasion: input.occasionText,
                 weather: weatherContext,
                 cooldownFallbackNote,
+                avoidRecentlySkippedIds: recentlySkippedItemIds,
                 externalContext: input.externalContext ?? null,
                 candidatesByCategory: groupedSummary,
               }),
