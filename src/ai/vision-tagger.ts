@@ -109,6 +109,32 @@ export const VISION_DETECTION_JSON_SCHEMA = {
   },
 } as const;
 
+function normalizeVlmBboxes(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || !("items" in raw)) return raw;
+  const obj = raw as { items?: unknown };
+  if (!Array.isArray(obj.items)) return raw;
+
+  return {
+    ...obj,
+    items: obj.items.map((item) => {
+      if (!item || typeof item !== "object" || !("bbox" in item)) return item;
+      const rec = item as { bbox?: unknown };
+      if (
+        Array.isArray(rec.bbox) &&
+        rec.bbox.length === 4 &&
+        rec.bbox.every((n) => typeof n === "number" && n >= 0 && n <= 1000) &&
+        rec.bbox.some((n) => typeof n === "number" && n > 1)
+      ) {
+        return {
+          ...rec,
+          bbox: rec.bbox.map((n) => Number((Number(n) / 1000).toFixed(4))),
+        };
+      }
+      return item;
+    }),
+  };
+}
+
 function resolveImageUrl(input: VisionTagInput): string {
   if (input.imageBuffer) {
     const mime = input.mimeType || "image/jpeg";
@@ -187,7 +213,7 @@ export class NebiusVisionTagger implements VisionTagger {
       throw new Error("Nebius Vision model returned empty content");
     }
 
-    const parsedJson = parseJsonContent(rawContent);
+    const parsedJson = normalizeVlmBboxes(parseJsonContent(rawContent));
     const validated = VisionDetectionOutputSchema.parse(parsedJson);
 
     const telemetry = computeTelemetry({

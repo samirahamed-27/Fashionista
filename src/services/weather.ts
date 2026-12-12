@@ -120,10 +120,11 @@ const NON_CITY_WORDS = new Set([
 
 function cleanCandidateCity(raw: string): string | null {
   const cleaned = raw
-    .replace(/\b(today|tonight|tomorrow|this weekend|for|with|on|at)\b.*$/i, "")
+    .replace(/\b(today|tonight|tomorrow|this weekend|for|with|on|at|in|to)\b.*$/i, "")
     .replace(/[?!.,]+$/g, "")
     .trim();
   if (!cleaned || cleaned.length < 2 || cleaned.length > 40) return null;
+  if (!/^[A-Za-z][A-Za-z .'-]+$/.test(cleaned)) return null;
   const words = cleaned.split(/\s+/);
   if (words.length > 3) return null;
   if (words.every((w) => NON_CITY_WORDS.has(w.toLowerCase()))) return null;
@@ -145,12 +146,22 @@ export function extractOccasionAndCity(
   let detectedCity: string | null = null;
   let occasion = raw;
 
-  const prepMatch = raw.match(/\b(?:in|to|around|visiting)\s+([A-Za-z][A-Za-z .'-]{1,35})/i);
-  if (prepMatch?.[1]) {
-    const candidate = cleanCandidateCity(prepMatch[1]);
+  const prepMatches = [
+    ...raw.matchAll(/\b(?:in|to|around|visiting)\s+/gi),
+  ];
+  for (let i = prepMatches.length - 1; i >= 0; i--) {
+    const match = prepMatches[i]!;
+    const matchStart = match.index ?? 0;
+    const valueStart = matchStart + match[0].length;
+    const rawFragment = raw.slice(valueStart, valueStart + 36);
+    if (!rawFragment) continue;
+    const candidate = cleanCandidateCity(rawFragment);
     if (candidate) {
       detectedCity = candidate;
-      occasion = raw.replace(prepMatch[0], " ").replace(/\s+/g, " ").trim();
+      const before = raw.slice(0, matchStart);
+      const after = raw.slice(valueStart + candidate.length);
+      occasion = `${before} ${after}`.replace(/\s+/g, " ").trim();
+      break;
     }
   }
 

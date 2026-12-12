@@ -310,8 +310,10 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
     }
 
     const resolvedHash = parsed.data.userHash ?? hashUserId(parsed.data.senderId!);
+    const reqOrigin = new URL(c.req.url).origin;
     const session = await stripeService.createOneDollarCheckoutSession({
       userHash: resolvedHash,
+      appUrlOverride: process.env.NEXT_PUBLIC_APP_URL ? undefined : reqOrigin,
     });
     return c.json({ ok: true, ...session });
   });

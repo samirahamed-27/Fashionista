@@ -645,6 +645,15 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     assert.equal(parsed.city, "San Francisco");
     assert.equal(parsed.dateOffsetDays, 1);
 
+    assert.equal(
+      extractOccasionAndCity("going to dinner in Paris").city,
+      "Paris",
+    );
+    assert.equal(
+      extractOccasionAndCity("what should I wear to a friend's birthday in Austin").city,
+      "Austin",
+    );
+
     const trip1 = detectTripIntent("3-day work trip to London");
     assert.equal(trip1.isTrip, true);
     assert.equal(trip1.days, 3);
@@ -1480,5 +1489,93 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       enrichment: null,
     });
     assert.equal(disabledEnvelope.parts.length, 1);
+  });
+
+  it("normalizes 0..1000 VLM bboxes and serves generated PNG cutouts via /cutouts/*", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "fashionista-serve-"));
+    tempDirs.push(tmpDir);
+
+    const storage = new LocalStorageProvider({
+      baseDir: tmpDir,
+      publicBaseUrl: "http://localhost:3000/cutouts",
+    });
+
+    const mockOpenAI = {
+      chat: {
+        completions: {
+          create: async () => ({
+            model: "mock-vision-1000",
+            usage: { completion_tokens: 90 },
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    items: [
+                      {
+                        category: "top",
+                        sub_type: "black turtleneck",
+                        colors: ["black"],
+                        pattern: "solid",
+                        fabric: "wool",
+                        formality: 3,
+                        weather_tags: ["cold", "mild"],
+                        style_tags: ["minimalist"],
+                        bbox: [100, 200, 600, 800],
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+        },
+      },
+      embeddings: {
+        create: async () => ({
+          model: "Qwen/Qwen3-Embedding-8B",
+          usage: { total_tokens: 10 },
+          data: [{ embedding: makeDeterministicVector(1, 1536) }],
+        }),
+      },
+    } as unknown as OpenAICompatibleClient;
+
+    const tagger = new NebiusVisionTagger({
+      client: mockOpenAI,
+      model: "mock-vision-1000",
+    });
+    const png = await createSyntheticOutfitPng();
+    const tagged = await tagger.detectGarments({ imageBuffer: png, mimeType: "image/png" });
+    assert.deepEqual(tagged.data.items[0]!.bbox, [0.1, 0.2, 0.6, 0.8]);
+
+    await storage.uploadCutout(png, "u_test/sample.png");
+    const repo = new InMemoryClosetRepository();
+    const app = createWardrobeApp({
+      visionTagger: tagger,
+      cutoutProcessor: new SharpCutoutProcessor({ storage }),
+      embeddingProvider: new NebiusEmbeddingProvider({
+        client: mockOpenAI,
+        model: "Qwen/Qwen3-Embedding-8B",
+        dimensions: 1536,
+      }),
+      closetRepository: repo,
+      outfitPlanner: new NebiusOutfitPlanner({
+        client: mockOpenAI,
+        model: "mock-stylist",
+        embeddingProvider: new NebiusEmbeddingProvider({
+          client: mockOpenAI,
+          model: "Qwen/Qwen3-Embedding-8B",
+          dimensions: 1536,
+        }),
+        closetRepository: repo,
+      }),
+      localCutoutsDir: tmpDir,
+    });
+
+    const cutoutRes = await app.request("/cutouts/u_test/sample.png");
+    assert.equal(cutoutRes.status, 200);
+    assert.equal(cutoutRes.headers.get("content-type"), "image/png");
+    const bytes = Buffer.from(await cutoutRes.arrayBuffer());
+    const meta = await sharp(bytes).metadata();
+    assert.equal(meta.format, "png");
   });
 });
