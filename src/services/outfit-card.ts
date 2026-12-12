@@ -5,6 +5,8 @@ import type {
   SelectedOutfitItemSnapshot,
   StorageProvider,
   SwapOption,
+  TripDayOutfit,
+  TripWeatherForecast,
   WeatherContext,
 } from "../types/wardrobe.js";
 
@@ -22,6 +24,17 @@ export interface ComposeOutfitCardInput {
   variantSuffix?: string;
 }
 
+export interface ComposeTripCapsuleCardInput {
+  userHash: string;
+  capsuleId: string;
+  city: string;
+  days: number;
+  occasionText: string;
+  forecast: TripWeatherForecast;
+  capsuleItems: SelectedOutfitItemSnapshot[];
+  dailyOutfits: TripDayOutfit[];
+}
+
 export interface ComposeOutfitCardResult {
   cardImageUrl: string;
   cardBuffer: Buffer;
@@ -30,6 +43,9 @@ export interface ComposeOutfitCardResult {
 
 export interface OutfitCardComposer {
   composeOutfitCard(input: ComposeOutfitCardInput): Promise<ComposeOutfitCardResult>;
+  composeTripCapsuleCard?(
+    input: ComposeTripCapsuleCardInput,
+  ): Promise<ComposeOutfitCardResult>;
 }
 
 function escapeXml(value: string): string {
@@ -48,28 +64,21 @@ function truncateText(text: string, maxLen: number): string {
 }
 
 function buildHeaderSvg(params: {
-  occasionText: string;
-  weatherContext: WeatherContext;
+  title: string;
+  badgeLabel: string;
+  pillText: string;
 }): Buffer {
-  const occasion = escapeXml(truncateText(params.occasionText, 38));
-  const city = params.weatherContext.city || "Local";
-  const temp =
-    typeof params.weatherContext.tempC === "number"
-      ? `${Math.round(params.weatherContext.tempC)}°C`
-      : "20°C";
-  const cond =
-    params.weatherContext.conditionLabel ||
-    params.weatherContext.condition ||
-    "Mild";
-  const pillText = escapeXml(truncateText(`${city} · ${temp} · ${cond}`, 44));
-  const pillWidth = Math.min(720, Math.max(280, pillText.length * 13 + 56));
+  const title = escapeXml(truncateText(params.title, 38));
+  const badgeLabel = escapeXml(params.badgeLabel);
+  const pillText = escapeXml(truncateText(params.pillText, 48));
+  const pillWidth = Math.min(820, Math.max(280, pillText.length * 13 + 56));
 
   const svg = `
     <svg width="${CARD_WIDTH}" height="196" xmlns="http://www.w3.org/2000/svg">
       <rect width="${CARD_WIDTH}" height="196" fill="${BG_COLOR}"/>
       <text x="64" y="60" font-family="Georgia, serif" font-size="24" letter-spacing="4" fill="#8C7E6A">FASHIONISTA</text>
-      <text x="1016" y="60" text-anchor="end" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" fill="#A09483">PRIVATE CLOSET EDIT</text>
-      <text x="64" y="120" font-family="Georgia, serif" font-size="44" font-weight="bold" fill="#1F1C18">${occasion}</text>
+      <text x="1016" y="60" text-anchor="end" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" fill="#A09483">${badgeLabel}</text>
+      <text x="64" y="120" font-family="Georgia, serif" font-size="44" font-weight="bold" fill="#1F1C18">${title}</text>
       <rect x="64" y="140" width="${pillWidth}" height="40" rx="20" fill="#ECE6DA"/>
       <text x="90" y="166" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="600" fill="#4A4236">${pillText}</text>
     </svg>
@@ -92,6 +101,46 @@ function buildFooterSvg(swapOptions: SwapOption[]): Buffer {
       <rect width="${CARD_WIDTH}" height="124" fill="${BG_COLOR}"/>
       <rect x="56" y="18" width="968" height="72" rx="18" fill="#1F1C18"/>
       <text x="540" y="62" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif" font-size="23" font-weight="600" fill="#F7F5F0">${footerLine}</text>
+    </svg>
+  `;
+  return Buffer.from(svg);
+}
+
+function buildCapsuleFooterSvg(
+  dailyOutfits: TripDayOutfit[],
+  capsuleItems: SelectedOutfitItemSnapshot[],
+): Buffer {
+  const byId = new Map(capsuleItems.map((i) => [i.id, i]));
+  const lines = dailyOutfits.slice(0, 3).map((d) => {
+    const names = d.itemIds
+      .map((id) => byId.get(id)?.sub_type)
+      .filter((n): n is string => Boolean(n))
+      .slice(0, 3)
+      .join(" + ");
+    return escapeXml(truncateText(`Day ${d.day}: ${names || d.label}`, 64));
+  });
+
+  if (dailyOutfits.length > 3) {
+    lines[2] = escapeXml(
+      truncateText(
+        `${lines[2]} (+${dailyOutfits.length - 3} more days)`,
+        68,
+      ),
+    );
+  }
+
+  const rowText = lines
+    .map(
+      (line, idx) =>
+        `<text x="84" y="${46 + idx * 28}" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="600" fill="#F7F5F0">${line}</text>`,
+    )
+    .join("");
+
+  const svg = `
+    <svg width="${CARD_WIDTH}" height="136" xmlns="http://www.w3.org/2000/svg">
+      <rect width="${CARD_WIDTH}" height="136" fill="${BG_COLOR}"/>
+      <rect x="56" y="10" width="968" height="110" rx="18" fill="#1F1C18"/>
+      ${rowText}
     </svg>
   `;
   return Buffer.from(svg);
@@ -200,86 +249,110 @@ export class SharpOutfitCardComposer implements OutfitCardComposer {
     return buildPlaceholderGarmentPng(item.sub_type);
   }
 
+  private async buildGarmentGridComposites(
+    items: SelectedOutfitItemSnapshot[],
+    gridBottom: number,
+  ): Promise<OverlayOptions[]> {
+    const sliced = items.slice(0, 6);
+    if (sliced.length === 0) return [];
+
+    const downloaded = await Promise.all(
+      sliced.map((item) => this.fetchGarmentImage(item)),
+    );
+
+    const gridTop = 206;
+    const gridLeft = 56;
+    const gridRight = CARD_WIDTH - 56;
+    const gridWidth = gridRight - gridLeft;
+    const gridHeight = gridBottom - gridTop;
+    const gap = 22;
+
+    const cols = sliced.length === 1 ? 1 : 2;
+    const rows = Math.ceil(sliced.length / cols);
+    const cellWidth = Math.floor((gridWidth - gap * (cols - 1)) / cols);
+    const cellHeight = Math.floor((gridHeight - gap * (rows - 1)) / rows);
+
+    const garmentPadding = 20;
+    const labelFooterHeight = 76;
+    const maxImgW = Math.max(64, cellWidth - garmentPadding * 2);
+    const maxImgH = Math.max(64, cellHeight - garmentPadding * 2 - labelFooterHeight);
+
+    const overlays: OverlayOptions[] = [];
+
+    for (let i = 0; i < sliced.length; i++) {
+      const item = sliced[i]!;
+      const rawBuf = downloaded[i]!;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const cardLeft = gridLeft + col * (cellWidth + gap);
+      const cardTop = gridTop + row * (cellHeight + gap);
+
+      overlays.push({
+        input: buildCardFrameSvg({
+          width: cellWidth,
+          height: cellHeight,
+          category: item.category,
+          label: `${item.colors[0] ? `${item.colors[0]} ` : ""}${item.sub_type}`,
+        }),
+        left: cardLeft,
+        top: cardTop,
+      });
+
+      const resizedGarment = await sharp(rawBuf)
+        .ensureAlpha()
+        .resize(maxImgW, maxImgH, {
+          fit: "contain",
+          background: { r: 255, g: 255, b: 255, alpha: 0 },
+        })
+        .png()
+        .toBuffer();
+
+      overlays.push({
+        input: resizedGarment,
+        left: cardLeft + garmentPadding,
+        top: cardTop + garmentPadding,
+      });
+    }
+
+    return overlays;
+  }
+
   async composeOutfitCard(
     input: ComposeOutfitCardInput,
   ): Promise<ComposeOutfitCardResult> {
     const startedAt = performance.now();
-    const items = input.selectedItems.slice(0, 6);
+    const city = input.weatherContext.city || "Local";
+    const temp =
+      typeof input.weatherContext.tempC === "number"
+        ? `${Math.round(input.weatherContext.tempC)}°C`
+        : "20°C";
+    const cond =
+      input.weatherContext.conditionLabel ||
+      input.weatherContext.condition ||
+      "Mild";
 
-    const downloaded = await Promise.all(
-      items.map((item) => this.fetchGarmentImage(item)),
+    const gridOverlays = await this.buildGarmentGridComposites(
+      input.selectedItems,
+      CARD_HEIGHT - 134,
     );
 
     const composites: OverlayOptions[] = [
       {
         input: buildHeaderSvg({
-          occasionText: input.occasionText,
-          weatherContext: input.weatherContext,
+          title: input.occasionText,
+          badgeLabel: "PRIVATE CLOSET EDIT",
+          pillText: `${city} · ${temp} · ${cond}`,
         }),
         left: 0,
         top: 0,
       },
+      ...gridOverlays,
       {
         input: buildFooterSvg(input.swapOptions),
         left: 0,
         top: CARD_HEIGHT - 124,
       },
     ];
-
-    const gridTop = 206;
-    const gridBottom = CARD_HEIGHT - 134;
-    const gridLeft = 56;
-    const gridRight = CARD_WIDTH - 56;
-    const gridWidth = gridRight - gridLeft;
-    const gridHeight = gridBottom - gridTop;
-    const gap = 24;
-
-    if (items.length > 0) {
-      const cols = items.length === 1 ? 1 : 2;
-      const rows = Math.ceil(items.length / cols);
-      const cellWidth = Math.floor((gridWidth - gap * (cols - 1)) / cols);
-      const cellHeight = Math.floor((gridHeight - gap * (rows - 1)) / rows);
-
-      const garmentPadding = 24;
-      const labelFooterHeight = 76;
-      const maxImgW = Math.max(64, cellWidth - garmentPadding * 2);
-      const maxImgH = Math.max(64, cellHeight - garmentPadding * 2 - labelFooterHeight);
-
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i]!;
-        const rawBuf = downloaded[i]!;
-        const col = i % cols;
-        const row = Math.floor(i / cols);
-        const cardLeft = gridLeft + col * (cellWidth + gap);
-        const cardTop = gridTop + row * (cellHeight + gap);
-
-        composites.push({
-          input: buildCardFrameSvg({
-            width: cellWidth,
-            height: cellHeight,
-            category: item.category,
-            label: `${item.colors[0] ? `${item.colors[0]} ` : ""}${item.sub_type}`,
-          }),
-          left: cardLeft,
-          top: cardTop,
-        });
-
-        const resizedGarment = await sharp(rawBuf)
-          .ensureAlpha()
-          .resize(maxImgW, maxImgH, {
-            fit: "contain",
-            background: { r: 255, g: 255, b: 255, alpha: 0 },
-          })
-          .png()
-          .toBuffer();
-
-        composites.push({
-          input: resizedGarment,
-          left: cardLeft + garmentPadding,
-          top: cardTop + garmentPadding,
-        });
-      }
-    }
 
     const cardBuffer = await sharp({
       create: {
@@ -295,6 +368,56 @@ export class SharpOutfitCardComposer implements OutfitCardComposer {
 
     const suffix = input.variantSuffix ? `-${input.variantSuffix}` : "";
     const key = `outfits/${input.userHash}/${input.outfitLogId}${suffix}.png`;
+    const cardImageUrl = await this.storage.uploadCutout(cardBuffer, key);
+    const renderMs = Math.max(1, Math.round(performance.now() - startedAt));
+
+    return {
+      cardImageUrl,
+      cardBuffer,
+      renderMs,
+    };
+  }
+
+  async composeTripCapsuleCard(
+    input: ComposeTripCapsuleCardInput,
+  ): Promise<ComposeOutfitCardResult> {
+    const startedAt = performance.now();
+    const gridOverlays = await this.buildGarmentGridComposites(
+      input.capsuleItems,
+      CARD_HEIGHT - 146,
+    );
+
+    const composites: OverlayOptions[] = [
+      {
+        input: buildHeaderSvg({
+          title: `${input.days}-Day ${input.city} Capsule`,
+          badgeLabel: "TRIP PACKING EDIT",
+          pillText: `${input.forecast.minTempC}°C–${input.forecast.maxTempC}°C · Rain risk ${input.forecast.maxPrecipProb}%`,
+        }),
+        left: 0,
+        top: 0,
+      },
+      ...gridOverlays,
+      {
+        input: buildCapsuleFooterSvg(input.dailyOutfits, input.capsuleItems),
+        left: 0,
+        top: CARD_HEIGHT - 136,
+      },
+    ];
+
+    const cardBuffer = await sharp({
+      create: {
+        width: CARD_WIDTH,
+        height: CARD_HEIGHT,
+        channels: 4,
+        background: BG_COLOR,
+      },
+    })
+      .composite(composites)
+      .png()
+      .toBuffer();
+
+    const key = `capsules/${input.userHash}/${input.capsuleId}.png`;
     const cardImageUrl = await this.storage.uploadCutout(cardBuffer, key);
     const renderMs = Math.max(1, Math.round(performance.now() - startedAt));
 

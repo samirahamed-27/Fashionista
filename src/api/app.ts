@@ -2,10 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Hono } from "hono";
 import { z } from "zod";
-import { hashUserId } from "../config/env.js";
+import { hashUserId, redactPii } from "../config/env.js";
 import { ingestClosetPhoto } from "../pipeline/ingest-closet-photo.js";
 import type { BreezeContextProvider } from "../services/breeze-client.js";
 import type { OutfitCardComposer } from "../services/outfit-card.js";
+import { StripePassService, buildProClosetAudit } from "../services/stripe.js";
 import { StylistEnrichmentService } from "../services/stylist-enrichment.js";
 import { handleStylistMessage } from "../services/stylist-turn.js";
 import {
@@ -16,6 +17,7 @@ import {
   type OutfitPlanner,
   type VisionTagger,
 } from "../types/wardrobe.js";
+import { renderWardrobeCompanionHtml } from "./companion-ui.js";
 
 const IngestBodySchema = z
   .object({
@@ -73,6 +75,23 @@ const StylistTurnBodySchema = z
     message: "Provide either senderId or userHash",
   });
 
+const BrainBodySchema = z.object({
+  chatId: z.string().min(1).default("web_default"),
+  userHash: UserHashSchema.optional(),
+  text: z.string().default(""),
+  imageUrls: z.array(z.string().url()).optional(),
+  defaultCity: z.string().trim().min(1).optional(),
+});
+
+const StripeCheckoutBodySchema = z
+  .object({
+    senderId: z.string().min(1).optional(),
+    userHash: UserHashSchema.optional(),
+  })
+  .refine((d) => Boolean(d.senderId || d.userHash), {
+    message: "Provide either senderId or userHash",
+  });
+
 export interface WardrobeAppDeps {
   visionTagger: VisionTagger;
   cutoutProcessor: CutoutProcessor;
@@ -81,14 +100,44 @@ export interface WardrobeAppDeps {
   outfitPlanner: OutfitPlanner;
   outfitCardComposer?: OutfitCardComposer;
   breezeClient?: BreezeContextProvider;
+  stripeService?: StripePassService;
   localCutoutsDir?: string;
+  phoneE164?: string;
+  realRepliesEnabled?: boolean;
 }
 
 export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
   const app = new Hono();
+  const stripeService = deps.stripeService ?? new StripePassService();
+  const recentTurns: Array<{ role: "user" | "assistant"; text: string; timestamp: string }> = [];
+
+  const recordTurn = (role: "user" | "assistant", text: string) => {
+    recentTurns.push({
+      role,
+      text: redactPii(text),
+      timestamp: new Date().toISOString(),
+    });
+    if (recentTurns.length > 5) {
+      recentTurns.splice(0, recentTurns.length - 5);
+    }
+  };
+
+  app.get("/", (c) => {
+    const html = renderWardrobeCompanionHtml({
+      phoneE164: deps.phoneE164 ?? process.env.LINQ_PHONE_E164,
+      realRepliesEnabled:
+        deps.realRepliesEnabled ?? process.env.LINQ_ENABLE_REAL_REPLIES === "true",
+      stripeEnabled: stripeService.isCheckoutEnabled(),
+    });
+    return c.html(html);
+  });
 
   app.get("/health", (c) => {
     return c.json({ ok: true, service: "fashionista-wardrobe-api" });
+  });
+
+  app.get("/api/turns", (c) => {
+    return c.json({ turns: [...recentTurns] });
   });
 
   app.post("/v1/wardrobe/ingest", async (c) => {
@@ -164,6 +213,34 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
       breezeClient: deps.breezeClient,
     });
 
+    app.post("/api/brain", async (c) => {
+      const json = await c.req.json().catch(() => null);
+      const parsed = BrainBodySchema.safeParse(json);
+      if (!parsed.success) {
+        return c.json({ ok: false, error: parsed.error.flatten() }, 400);
+      }
+
+      const { chatId, userHash, text, imageUrls, defaultCity } = parsed.data;
+      const resolvedHash = userHash ?? hashUserId(chatId);
+
+      const enrichment = await enrichmentService.enrichTurn({
+        userHash: resolvedHash,
+        text,
+        imageUrls,
+        defaultCity,
+      });
+
+      recordTurn("user", text || "[photo]");
+      recordTurn("assistant", enrichment.suggestedText);
+
+      return c.json({
+        ok: true,
+        userId: resolvedHash,
+        reply: enrichment.suggestedText,
+        ...enrichment,
+      });
+    });
+
     app.post("/api/stylist/enrich", async (c) => {
       const json = await c.req.json().catch(() => null);
       const parsed = StylistTurnBodySchema.safeParse(json);
@@ -223,6 +300,52 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
       return c.json({ ok: true, ...outcome });
     });
   }
+
+  // Optional, non-blocking $1 Stripe Pass routes
+  app.post("/api/stripe/checkout", async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = StripeCheckoutBodySchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.flatten() }, 400);
+    }
+
+    const resolvedHash = parsed.data.userHash ?? hashUserId(parsed.data.senderId!);
+    const session = await stripeService.createOneDollarCheckoutSession({
+      userHash: resolvedHash,
+    });
+    return c.json({ ok: true, ...session });
+  });
+
+  app.post("/api/stripe/webhook", async (c) => {
+    const rawBody = await c.req.text();
+    const signatureHeader = c.req.header("stripe-signature");
+    const result = await stripeService.handleWebhook({
+      rawBody,
+      signatureHeader,
+      closetRepository: deps.closetRepository,
+    });
+    return c.json(result, result.status as 200 | 400 | 401 | 503);
+  });
+
+  app.get("/api/pro-audit", async (c) => {
+    const rawHash = c.req.query("userHash");
+    const parsed = UserHashSchema.safeParse(rawHash);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: "valid userHash query param required" }, 400);
+    }
+
+    const unlocked = await deps.closetRepository.hasProPass(parsed.data);
+    if (!unlocked) {
+      return c.json({ ok: true, unlocked: false });
+    }
+
+    const items = await deps.closetRepository.getAllUserItems(parsed.data);
+    return c.json({
+      ok: true,
+      unlocked: true,
+      audit: buildProClosetAudit(items),
+    });
+  });
 
   if (deps.localCutoutsDir) {
     const baseDir = path.resolve(deps.localCutoutsDir);

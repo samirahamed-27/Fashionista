@@ -12,7 +12,12 @@ export interface HandleStylistMessageInput {
 }
 
 export interface StylistTurnTelemetry {
-  mode: "ingest_photos" | "instant_swap" | "wear_lock" | "outfit_recommend";
+  mode:
+    | "ingest_photos"
+    | "instant_swap"
+    | "wear_lock"
+    | "trip_capsule"
+    | "outfit_recommend";
   renderMs?: number;
   llm?: NebiusTelemetry;
   embed?: NebiusTelemetry;
@@ -23,6 +28,7 @@ export interface HandleStylistMessageResult {
   text: string;
   mediaUrl?: string;
   outfitLogId?: string;
+  capsuleId?: string;
   telemetry: StylistTurnTelemetry;
 }
 
@@ -66,6 +72,20 @@ export async function handleStylistMessage(
       outfitLogId: enriched.outfitLogId,
       telemetry: {
         mode: "wear_lock",
+      },
+    };
+  }
+
+  if (enriched.mode === "trip_capsule") {
+    return {
+      text: enriched.suggestedText,
+      mediaUrl: enriched.cardImageUrl,
+      capsuleId: enriched.capsuleId,
+      telemetry: {
+        mode: "trip_capsule",
+        llm: enriched.telemetry.llm,
+        embed: enriched.telemetry.embed,
+        renderMs: enriched.telemetry.renderMs,
       },
     };
   }

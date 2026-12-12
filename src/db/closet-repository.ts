@@ -6,12 +6,18 @@ import type {
   ClosetItemRecord,
   ClosetRepository,
   GarmentCategory,
+  MissingPiece,
   NewClosetItem,
   NewConversationTurn,
   NewOutfitLog,
+  NewTripCapsule,
   OutfitLogRecord,
+  ProPassRecord,
   SelectedOutfitItemSnapshot,
   SwapOption,
+  TripCapsuleRecord,
+  TripDayOutfit,
+  TripWeatherForecast,
   UpdateOutfitSwapInput,
   WeatherContext,
 } from "../types/wardrobe.js";
@@ -24,7 +30,9 @@ export interface BuiltSqlQuery {
 
 /**
  * Build the parameterized hybrid vector + metadata SQL query for candidate closet items.
- * Always scopes strictly by `user_hash = $1` and ranks by cosine distance `embedding <=> $2::vector`.
+ * - Scopes strictly by `user_hash = $1`.
+ * - Supports hard 48h cooldown on hero categories (`top`, `dress`, `outerwear`) via `heroCooldownDays`.
+ * - Ranks bottoms/shoes by `last_worn_at ASC NULLS FIRST, wear_count ASC` alongside cosine similarity.
  */
 export function buildCandidateItemsQuery(query: CandidateItemQuery): BuiltSqlQuery {
   const userHash = UserHashSchema.parse(query.userHash);
@@ -56,6 +64,16 @@ export function buildCandidateItemsQuery(query: CandidateItemQuery): BuiltSqlQue
     );
   }
 
+  if (
+    typeof query.heroCooldownDays === "number" &&
+    query.heroCooldownDays > 0
+  ) {
+    const heroDaysIdx = values.push(query.heroCooldownDays);
+    conditions.push(
+      `(category NOT IN ('top', 'dress', 'outerwear') OR last_worn_at IS NULL OR last_worn_at < now() - ($${heroDaysIdx}::int * interval '1 day'))`,
+    );
+  }
+
   const limitIdx = values.push(limit);
 
   const text = [
@@ -77,7 +95,15 @@ export function buildCandidateItemsQuery(query: CandidateItemQuery): BuiltSqlQue
     "  (embedding <=> $2::vector) AS distance",
     "FROM closet_items",
     `WHERE ${conditions.join(" AND ")}`,
-    "ORDER BY embedding <=> $2::vector ASC",
+    "ORDER BY",
+    "  (embedding <=> $2::vector) + CASE",
+    "    WHEN category IN ('bottom', 'shoes')",
+    "    THEN LEAST(wear_count, 20) * 0.02 + CASE WHEN last_worn_at >= now() - interval '7 days' THEN 0.12 ELSE 0 END",
+    "    ELSE 0",
+    "  END ASC,",
+    "  last_worn_at ASC NULLS FIRST,",
+    "  wear_count ASC,",
+    "  embedding <=> $2::vector ASC",
     `LIMIT $${limitIdx}`,
   ].join("\n");
 
@@ -115,6 +141,30 @@ interface RawOutfitLogRow {
   created_at: Date | string;
 }
 
+interface RawTripCapsuleRow {
+  id: string;
+  user_hash: string;
+  destination_city: string;
+  days: number;
+  occasion_text: string;
+  weather_forecast: TripWeatherForecast;
+  capsule_item_ids: string[];
+  capsule_items: SelectedOutfitItemSnapshot[];
+  daily_outfits: TripDayOutfit[];
+  missing_piece: MissingPiece | null;
+  packing_tip: string | null;
+  card_image_url: string | null;
+  created_at: Date | string;
+}
+
+interface RawProPassRow {
+  id: string;
+  user_hash: string;
+  stripe_session_id: string;
+  amount_cents: number;
+  created_at: Date | string;
+}
+
 function mapClosetRow(row: RawClosetItemRow): ClosetItemRecord {
   return {
     id: row.id,
@@ -145,6 +195,24 @@ function mapOutfitLogRow(row: RawOutfitLogRow): OutfitLogRecord {
     swapOptions: Array.isArray(row.swap_options) ? row.swap_options : [],
     cardImageUrl: row.card_image_url ?? null,
     accepted: row.accepted,
+    createdAt: new Date(row.created_at),
+  };
+}
+
+function mapTripCapsuleRow(row: RawTripCapsuleRow): TripCapsuleRecord {
+  return {
+    id: row.id,
+    userHash: row.user_hash,
+    destinationCity: row.destination_city,
+    days: Number(row.days),
+    occasionText: row.occasion_text,
+    weatherForecast: row.weather_forecast,
+    capsuleItemIds: row.capsule_item_ids ?? [],
+    capsuleItems: Array.isArray(row.capsule_items) ? row.capsule_items : [],
+    dailyOutfits: Array.isArray(row.daily_outfits) ? row.daily_outfits : [],
+    missingPiece: row.missing_piece ?? null,
+    packingTip: row.packing_tip ?? "",
+    cardImageUrl: row.card_image_url ?? null,
     createdAt: new Date(row.created_at),
   };
 }
@@ -423,6 +491,138 @@ export class PgClosetRepository implements ClosetRepository {
       [validHash, itemIds],
     );
     return res.rows.map(mapClosetRow);
+  }
+
+  async getAllUserItems(userHash: string): Promise<ClosetItemRecord[]> {
+    const validHash = UserHashSchema.parse(userHash);
+    const res = await this.pool.query<RawClosetItemRow>(
+      `
+      SELECT
+        id,
+        user_hash,
+        source_image_url,
+        cutout_image_url,
+        category,
+        formality,
+        weather_tags,
+        metadata,
+        search_text,
+        embedding::text AS embedding,
+        visual_embedding::text AS visual_embedding,
+        wear_count,
+        last_worn_at,
+        created_at
+      FROM closet_items
+      WHERE user_hash = $1
+      ORDER BY created_at DESC
+      `,
+      [validHash],
+    );
+    return res.rows.map(mapClosetRow);
+  }
+
+  async logTripCapsule(capsule: NewTripCapsule): Promise<TripCapsuleRecord> {
+    const validHash = UserHashSchema.parse(capsule.userHash);
+    const res = await this.pool.query<RawTripCapsuleRow>(
+      `
+      INSERT INTO trip_capsules (
+        user_hash,
+        destination_city,
+        days,
+        occasion_text,
+        weather_forecast,
+        capsule_item_ids,
+        capsule_items,
+        daily_outfits,
+        missing_piece,
+        packing_tip,
+        card_image_url
+      )
+      VALUES ($1, $2, $3, $4, $5::jsonb, $6::uuid[], $7::jsonb, $8::jsonb, $9::jsonb, $10, $11)
+      RETURNING
+        id,
+        user_hash,
+        destination_city,
+        days,
+        occasion_text,
+        weather_forecast,
+        capsule_item_ids,
+        capsule_items,
+        daily_outfits,
+        missing_piece,
+        packing_tip,
+        card_image_url,
+        created_at
+      `,
+      [
+        validHash,
+        capsule.destinationCity,
+        capsule.days,
+        capsule.occasionText,
+        JSON.stringify(capsule.weatherForecast),
+        capsule.capsuleItemIds,
+        JSON.stringify(capsule.capsuleItems),
+        JSON.stringify(capsule.dailyOutfits),
+        capsule.missingPiece ? JSON.stringify(capsule.missingPiece) : null,
+        capsule.packingTip,
+        capsule.cardImageUrl ?? null,
+      ],
+    );
+
+    const row = res.rows[0];
+    if (!row) {
+      throw new Error("INSERT INTO trip_capsules did not return a row");
+    }
+    return mapTripCapsuleRow(row);
+  }
+
+  async updateTripCapsuleCardUrl(
+    capsuleId: string,
+    userHash: string,
+    cardImageUrl: string,
+  ): Promise<void> {
+    const validHash = UserHashSchema.parse(userHash);
+    await this.pool.query(
+      `UPDATE trip_capsules SET card_image_url = $3 WHERE id = $1::uuid AND user_hash = $2`,
+      [capsuleId, validHash, cardImageUrl],
+    );
+  }
+
+  async recordProPass(params: {
+    userHash: string;
+    stripeSessionId: string;
+    amountCents: number;
+  }): Promise<ProPassRecord> {
+    const validHash = UserHashSchema.parse(params.userHash);
+    const res = await this.pool.query<RawProPassRow>(
+      `
+      INSERT INTO pro_passes (user_hash, stripe_session_id, amount_cents)
+      VALUES ($1, $2, $3)
+      ON CONFLICT (stripe_session_id) DO UPDATE SET amount_cents = EXCLUDED.amount_cents
+      RETURNING id, user_hash, stripe_session_id, amount_cents, created_at
+      `,
+      [validHash, params.stripeSessionId, params.amountCents],
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new Error("INSERT INTO pro_passes did not return a row");
+    }
+    return {
+      id: row.id,
+      userHash: row.user_hash,
+      stripeSessionId: row.stripe_session_id,
+      amountCents: Number(row.amount_cents),
+      createdAt: new Date(row.created_at),
+    };
+  }
+
+  async hasProPass(userHash: string): Promise<boolean> {
+    const validHash = UserHashSchema.parse(userHash);
+    const res = await this.pool.query<{ exists: boolean }>(
+      `SELECT EXISTS(SELECT 1 FROM pro_passes WHERE user_hash = $1) AS exists`,
+      [validHash],
+    );
+    return Boolean(res.rows[0]?.exists);
   }
 
   async logConversationTurn(turn: NewConversationTurn): Promise<void> {

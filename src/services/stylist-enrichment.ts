@@ -6,10 +6,14 @@ import {
   type ClosetRepository,
   type CutoutProcessor,
   type EmbeddingProvider,
+  type MissingPiece,
   type NebiusTelemetry,
   type OutfitPlanner,
+  type ProClosetAudit,
   type SelectedOutfitItemSnapshot,
   type SwapOption,
+  type TripDayOutfit,
+  type TripWeatherForecast,
   type VisionTagger,
   type WeatherContext,
 } from "../types/wardrobe.js";
@@ -19,6 +23,8 @@ import {
   type BreezeExternalContext,
 } from "./breeze-client.js";
 import type { OutfitCardComposer } from "./outfit-card.js";
+import { buildProClosetAudit } from "./stripe.js";
+import { detectTripIntent } from "./weather.js";
 
 export interface EnrichStylistInput {
   userHash: string;
@@ -59,6 +65,22 @@ export type StylistEnrichmentResult =
       telemetry: EnrichmentTelemetry;
     }
   | {
+      mode: "trip_capsule";
+      capsuleId: string;
+      city: string;
+      days: number;
+      cardImageUrl?: string;
+      forecast: TripWeatherForecast;
+      capsuleItems: SelectedOutfitItemSnapshot[];
+      dailyOutfits: TripDayOutfit[];
+      missingPiece: MissingPiece | null;
+      packingTip: string;
+      proAudit?: ProClosetAudit;
+      breezeContextUsed: boolean;
+      suggestedText: string;
+      telemetry: EnrichmentTelemetry;
+    }
+  | {
       mode: "outfit_recommendation";
       outfitLogId: string;
       cardImageUrl?: string;
@@ -67,7 +89,9 @@ export type StylistEnrichmentResult =
       swapOptions: SwapOption[];
       suggestedLines: [string, string];
       suggestedStylistLines: [string, string];
-      missingPiece: string | null;
+      missingPiece: MissingPiece | null;
+      cooldownFallbackNote: string | null;
+      proAudit?: ProClosetAudit;
       breezeContextUsed: boolean;
       suggestedText: string;
       telemetry: EnrichmentTelemetry;
@@ -92,10 +116,15 @@ function formatIngestSummary(items: ClosetItemRecord[]): string {
   return `Saved ${items.length} item${items.length === 1 ? "" : "s"} to your private closet: ${labels.join(", ")}. Text an occasion anytime for an outfit!`;
 }
 
+function formatMissingPieceLine(missingPiece: MissingPiece | null | undefined): string | null {
+  if (!missingPiece) return null;
+  return `Gap tip: ${missingPiece.itemName} — ${missingPiece.styleMatchTip}`;
+}
+
 function formatSuggestedOutfitText(params: {
   suggestedLines: [string, string];
   swapOptions: SwapOption[];
-  missingPiece?: string | null;
+  missingPiece?: MissingPiece | null;
 }): string {
   const [line1, line2] = params.suggestedLines;
   const swap1 = params.swapOptions.find((s) => s.key === "1");
@@ -112,17 +141,47 @@ function formatSuggestedOutfitText(params: {
     lines.push("Reply WEAR to lock it in.");
   }
 
-  if (params.missingPiece) {
-    lines.push(`Tip: ${params.missingPiece}`);
-  }
+  const gapLine = formatMissingPieceLine(params.missingPiece);
+  if (gapLine) lines.push(gapLine);
+
+  return lines.join("\n");
+}
+
+function formatTripCapsuleText(params: {
+  city: string;
+  days: number;
+  forecast: TripWeatherForecast;
+  capsuleItems: SelectedOutfitItemSnapshot[];
+  dailyOutfits: TripDayOutfit[];
+  packingTip: string;
+  missingPiece: MissingPiece | null;
+}): string {
+  const byId = new Map(params.capsuleItems.map((i) => [i.id, i]));
+  const dayLines = params.dailyOutfits.map((d) => {
+    const names = d.itemIds
+      .map((id) => byId.get(id)?.sub_type)
+      .filter((n): n is string => Boolean(n))
+      .join(" + ");
+    return `Day ${d.day} (${d.label}): ${names}`;
+  });
+
+  const lines = [
+    `${params.days}-Day ${params.city} Capsule (${params.forecast.minTempC}°C–${params.forecast.maxTempC}°C, rain risk ${params.forecast.maxPrecipProb}%)`,
+    `Pack ${params.capsuleItems.length} pieces: ${params.capsuleItems.map((i) => i.sub_type).join(", ")}.`,
+    ...dayLines,
+    params.packingTip,
+  ];
+
+  const gapLine = formatMissingPieceLine(params.missingPiece);
+  if (gapLine) lines.push(gapLine);
 
   return lines.join("\n");
 }
 
 /**
  * Non-destructive stylist enrichment module.
- * Reads optional breeze context without mutating breeze's data, and produces
- * flat-lay card URLs + structured styling enrichment for breeze's reply layer.
+ * Reads optional breeze context without mutating breeze's data, handles wear-history,
+ * Trip Packing mode, Missing Piece detection, and flat-lay card generation.
  */
 export class StylistEnrichmentService {
   private readonly deps: StylistEnrichmentDeps;
@@ -131,6 +190,13 @@ export class StylistEnrichmentService {
   constructor(deps: StylistEnrichmentDeps) {
     this.deps = deps;
     this.breezeClient = deps.breezeClient ?? new BreezeContextClient();
+  }
+
+  private async maybeBuildProAudit(userHash: string): Promise<ProClosetAudit | undefined> {
+    const hasPass = await this.deps.closetRepository.hasProPass(userHash);
+    if (!hasPass) return undefined;
+    const allItems = await this.deps.closetRepository.getAllUserItems(userHash);
+    return buildProClosetAudit(allItems);
   }
 
   async enrichTurn(input: EnrichStylistInput): Promise<StylistEnrichmentResult> {
@@ -272,8 +338,8 @@ export class StylistEnrichmentService {
       };
     }
 
-    // 3. Wear lock-in ("wear" / "wearing" / "lock")
-    if (/^(wear|wearing|lock)$/i.test(trimmed)) {
+    // 3. Wear lock-in ("wear" / "wearing" / "lock" / "wearing this")
+    if (/^(wear|wearing|lock|wearing this)$/i.test(trimmed)) {
       const latest = await this.deps.closetRepository.getLatestOutfitLog(userHash);
       if (!latest || latest.itemIds.length === 0) {
         return {
@@ -297,7 +363,7 @@ export class StylistEnrichmentService {
       };
     }
 
-    // 4. Occasion query -> optional read-only breeze context + weather + planner + card
+    // Fetch optional read-only breeze context
     const fetchedExternalContext =
       input.externalContext !== undefined
         ? input.externalContext
@@ -306,6 +372,83 @@ export class StylistEnrichmentService {
             text: trimmed,
           });
 
+    const contextCity =
+      typeof fetchedExternalContext?.preferredCity === "string"
+        ? fetchedExternalContext.preferredCity
+        : undefined;
+
+    // 4. Trip Packing mode (multi-day forecast + 5-6 piece mix-and-match capsule)
+    const tripIntent = detectTripIntent(trimmed, input.defaultCity ?? contextCity);
+    if (tripIntent.isTrip && this.deps.outfitPlanner.planTripCapsule) {
+      const city = tripIntent.city || input.defaultCity || contextCity || "London";
+      const trip = await this.deps.outfitPlanner.planTripCapsule({
+        userHash,
+        text: trimmed,
+        days: tripIntent.days,
+        city,
+        externalContext: fetchedExternalContext ?? null,
+      });
+
+      const snapshots = trip.data.capsuleItems.map(toSelectedSnapshot);
+      let cardImageUrl: string | undefined;
+      let renderMs: number | undefined;
+
+      if (snapshots.length > 0 && this.deps.outfitCardComposer.composeTripCapsuleCard) {
+        const card = await this.deps.outfitCardComposer.composeTripCapsuleCard({
+          userHash,
+          capsuleId: trip.data.capsuleId,
+          city: trip.data.city,
+          days: trip.data.days,
+          occasionText: trip.data.occasionText,
+          forecast: trip.data.forecast,
+          capsuleItems: snapshots,
+          dailyOutfits: trip.data.dailyOutfits,
+        });
+        cardImageUrl = card.cardImageUrl;
+        renderMs = card.renderMs;
+        await this.deps.closetRepository.updateTripCapsuleCardUrl(
+          trip.data.capsuleId,
+          userHash,
+          card.cardImageUrl,
+        );
+      }
+
+      const proAudit = await this.maybeBuildProAudit(userHash);
+
+      return {
+        mode: "trip_capsule",
+        capsuleId: trip.data.capsuleId,
+        city: trip.data.city,
+        days: trip.data.days,
+        cardImageUrl,
+        forecast: trip.data.forecast,
+        capsuleItems: snapshots,
+        dailyOutfits: trip.data.dailyOutfits,
+        missingPiece: trip.data.missingPiece,
+        packingTip: trip.data.packingTip,
+        proAudit,
+        breezeContextUsed: Boolean(fetchedExternalContext),
+        suggestedText:
+          snapshots.length === 0
+            ? `${trip.data.packingTip}${trip.data.missingPiece ? `\n${formatMissingPieceLine(trip.data.missingPiece)}` : ""}`
+            : formatTripCapsuleText({
+                city: trip.data.city,
+                days: trip.data.days,
+                forecast: trip.data.forecast,
+                capsuleItems: snapshots,
+                dailyOutfits: trip.data.dailyOutfits,
+                packingTip: trip.data.packingTip,
+                missingPiece: trip.data.missingPiece,
+              }),
+        telemetry: {
+          llm: trip.telemetry,
+          embed: trip.data.embedTelemetry,
+          renderMs,
+        },
+      };
+    }
+
+    // 5. Daily occasion recommendation + flat-lay card
     const rec = await this.deps.outfitPlanner.recommendOutfit({
       userHash,
       occasionText: trimmed || "everyday smart casual",
@@ -314,6 +457,7 @@ export class StylistEnrichmentService {
     });
 
     const snapshots = rec.data.selectedItems.map(toSelectedSnapshot);
+    const proAudit = await this.maybeBuildProAudit(userHash);
 
     if (snapshots.length === 0) {
       return {
@@ -325,6 +469,8 @@ export class StylistEnrichmentService {
         suggestedLines: rec.data.selection.suggestedLines,
         suggestedStylistLines: rec.data.selection.suggestedLines,
         missingPiece: rec.data.selection.missingPiece ?? null,
+        cooldownFallbackNote: rec.data.cooldownFallbackNote,
+        proAudit,
         breezeContextUsed: Boolean(fetchedExternalContext),
         suggestedText: `${rec.data.selection.suggestedLines[0]}\n${rec.data.selection.suggestedLines[1]}`,
         telemetry: {
@@ -359,6 +505,8 @@ export class StylistEnrichmentService {
       suggestedLines: rec.data.selection.suggestedLines,
       suggestedStylistLines: rec.data.selection.suggestedLines,
       missingPiece: rec.data.selection.missingPiece ?? null,
+      cooldownFallbackNote: rec.data.cooldownFallbackNote,
+      proAudit,
       breezeContextUsed: Boolean(fetchedExternalContext),
       suggestedText: formatSuggestedOutfitText({
         suggestedLines: rec.data.selection.suggestedLines,

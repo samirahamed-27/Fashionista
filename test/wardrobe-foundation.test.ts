@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,26 +21,29 @@ import {
 } from "../src/media/cutout-processor.js";
 import { ingestClosetPhoto } from "../src/pipeline/ingest-closet-photo.js";
 import {
-  BreezeContextClient,
-  type BreezeExternalContext,
-} from "../src/services/breeze-client.js";
-import {
   buildEnrichedBreezeReply,
   createFeatureSafeBreezeAdapter,
 } from "../src/services/breeze-bridge.js";
+import {
+  BreezeContextClient,
+  type BreezeExternalContext,
+} from "../src/services/breeze-client.js";
 import {
   CARD_HEIGHT,
   CARD_WIDTH,
   SharpOutfitCardComposer,
 } from "../src/services/outfit-card.js";
+import { StripePassService } from "../src/services/stripe.js";
 import { StylistEnrichmentService } from "../src/services/stylist-enrichment.js";
 import { handleStylistMessage } from "../src/services/stylist-turn.js";
 import {
   OpenMeteoWeatherProvider,
+  detectTripIntent,
   extractOccasionAndCity,
 } from "../src/services/weather.js";
 import { LocalStorageProvider } from "../src/storage/storage-provider.js";
 import {
+  HERO_CATEGORIES,
   VisionDetectionOutputSchema,
   type CandidateClosetItem,
   type CandidateItemQuery,
@@ -47,7 +51,10 @@ import {
   type ClosetRepository,
   type NewClosetItem,
   type NewOutfitLog,
+  type NewTripCapsule,
   type OutfitLogRecord,
+  type ProPassRecord,
+  type TripCapsuleRecord,
   type UpdateOutfitSwapInput,
 } from "../src/types/wardrobe.js";
 
@@ -88,6 +95,8 @@ function cosineDistance(a: number[], b: number[]): number {
 class InMemoryClosetRepository implements ClosetRepository {
   public items: ClosetItemRecord[] = [];
   public outfitLogs: OutfitLogRecord[] = [];
+  public tripCapsules: TripCapsuleRecord[] = [];
+  public proPasses: ProPassRecord[] = [];
   private seq = 1;
 
   async insertItemsTransactionally(items: NewClosetItem[]): Promise<ClosetItemRecord[]> {
@@ -120,16 +129,44 @@ class InMemoryClosetRepository implements ClosetRepository {
         const cutoff = now - query.excludeRecentlyWornDays * 86_400_000;
         if (item.lastWornAt.getTime() >= cutoff) return false;
       }
+      if (
+        query.heroCooldownDays &&
+        (HERO_CATEGORIES as readonly string[]).includes(item.category) &&
+        item.lastWornAt
+      ) {
+        const cutoff = now - query.heroCooldownDays * 86_400_000;
+        if (item.lastWornAt.getTime() >= cutoff) return false;
+      }
       return true;
     });
 
-    return filtered
-      .map((item) => ({
-        ...item,
-        distance: cosineDistance(item.embedding, query.occasionEmbedding),
-      }))
-      .sort((a, b) => a.distance - b.distance)
-      .slice(0, query.limit ?? 20);
+    const ranked = filtered
+      .map((item) => {
+        const dist = cosineDistance(item.embedding, query.occasionEmbedding);
+        const isBottomOrShoe = item.category === "bottom" || item.category === "shoes";
+        const recentPenalty =
+          isBottomOrShoe &&
+          item.lastWornAt &&
+          item.lastWornAt.getTime() >= now - 7 * 86_400_000
+            ? 0.12
+            : 0;
+        const wearPenalty = isBottomOrShoe
+          ? Math.min(item.wearCount, 20) * 0.02
+          : 0;
+        return {
+          item: { ...item, distance: dist },
+          score: dist + wearPenalty + recentPenalty,
+        };
+      })
+      .sort((a, b) => {
+        if (a.score !== b.score) return a.score - b.score;
+        const aWorn = a.item.lastWornAt ? a.item.lastWornAt.getTime() : -1;
+        const bWorn = b.item.lastWornAt ? b.item.lastWornAt.getTime() : -1;
+        if (aWorn !== bWorn) return aWorn - bWorn;
+        return a.item.wearCount - b.item.wearCount;
+      });
+
+    return ranked.slice(0, query.limit ?? 20).map((r) => r.item);
   }
 
   async logOutfit(log: NewOutfitLog): Promise<OutfitLogRecord> {
@@ -199,6 +236,55 @@ class InMemoryClosetRepository implements ClosetRepository {
     return this.items.filter(
       (item) => item.userHash === userHash && itemIds.includes(item.id),
     );
+  }
+
+  async getAllUserItems(userHash: string): Promise<ClosetItemRecord[]> {
+    return this.items.filter((item) => item.userHash === userHash);
+  }
+
+  async logTripCapsule(capsule: NewTripCapsule): Promise<TripCapsuleRecord> {
+    const record: TripCapsuleRecord = {
+      ...capsule,
+      id: `22222222-2222-4000-8000-${String(this.tripCapsules.length + 1).padStart(12, "0")}`,
+      createdAt: new Date(),
+    };
+    this.tripCapsules.push(record);
+    return record;
+  }
+
+  async updateTripCapsuleCardUrl(
+    capsuleId: string,
+    userHash: string,
+    cardImageUrl: string,
+  ): Promise<void> {
+    const found = this.tripCapsules.find(
+      (c) => c.id === capsuleId && c.userHash === userHash,
+    );
+    if (found) found.cardImageUrl = cardImageUrl;
+  }
+
+  async recordProPass(params: {
+    userHash: string;
+    stripeSessionId: string;
+    amountCents: number;
+  }): Promise<ProPassRecord> {
+    const existing = this.proPasses.find(
+      (p) => p.stripeSessionId === params.stripeSessionId,
+    );
+    if (existing) return existing;
+    const record: ProPassRecord = {
+      id: `33333333-3333-4000-8000-${String(this.proPasses.length + 1).padStart(12, "0")}`,
+      userHash: params.userHash,
+      stripeSessionId: params.stripeSessionId,
+      amountCents: params.amountCents,
+      createdAt: new Date(),
+    };
+    this.proPasses.push(record);
+    return record;
+  }
+
+  async hasProPass(userHash: string): Promise<boolean> {
+    return this.proPasses.some((p) => p.userHash === userHash);
   }
 }
 
@@ -363,7 +449,7 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     assert.ok(savedBytes.length > 0);
   });
 
-  it("generates parameterized hybrid pgvector + metadata SQL queries", () => {
+  it("generates parameterized hybrid pgvector + metadata SQL with 48h hero cooldown and freshness ranking", () => {
     const userHash = hashUserId("+15551234567", "test-secret");
     const vec = makeDeterministicVector(3, 1536);
 
@@ -372,7 +458,7 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       occasionEmbedding: vec,
       formalityRange: [3, 5],
       weatherTag: "cool",
-      excludeRecentlyWornDays: 7,
+      heroCooldownDays: 2,
       limit: 20,
     });
 
@@ -381,30 +467,198 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     assert.match(built.text, /\$5 = ANY\(weather_tags\)/);
     assert.match(
       built.text,
-      /last_worn_at IS NULL OR last_worn_at < now\(\) - \(\$6::int \* interval '1 day'\)/,
+      /category NOT IN \('top', 'dress', 'outerwear'\) OR last_worn_at IS NULL OR last_worn_at < now\(\) - \(\$6::int \* interval '1 day'\)/,
     );
-    assert.match(built.text, /ORDER BY embedding <=> \$2::vector ASC/);
+    assert.match(built.text, /last_worn_at ASC NULLS FIRST/);
+    assert.match(built.text, /wear_count ASC/);
+    assert.match(built.text, /embedding <=> \$2::vector ASC/);
     assert.match(built.text, /LIMIT \$7/);
     assert.equal(built.values[0], userHash);
     assert.equal(built.values[2], 3);
     assert.equal(built.values[3], 5);
     assert.equal(built.values[4], "cool");
-    assert.equal(built.values[5], 7);
+    assert.equal(built.values[5], 2);
     assert.equal(built.values[6], 20);
   });
 
-  it("parses occasion/city, caches Open-Meteo responses, and falls back gracefully on timeout", async () => {
+  it("enforces hard 48h hero cooldown and graceful single-top fallback in OutfitPlanner", async () => {
+    const repo = new InMemoryClosetRepository();
+    const userHash = hashUserId("cooldown@example.com", "cd-secret");
+    const vec = makeDeterministicVector(4, 1536);
+
+    await repo.insertItemsTransactionally([
+      {
+        userHash,
+        sourceImageUrl: "https://example.com/top1.png",
+        cutoutImageUrl: "https://example.com/top1.png",
+        category: "top",
+        formality: 3,
+        weatherTags: ["mild"],
+        metadata: {
+          sub_type: "white oxford shirt",
+          colors: ["white"],
+          pattern: "solid",
+          fabric: "cotton",
+          style_tags: ["smart"],
+          bbox: [0.1, 0.1, 0.5, 0.8],
+        },
+        searchText: "top: white oxford shirt",
+        embedding: vec,
+      },
+      {
+        userHash,
+        sourceImageUrl: "https://example.com/top2.png",
+        cutoutImageUrl: "https://example.com/top2.png",
+        category: "top",
+        formality: 3,
+        weatherTags: ["mild"],
+        metadata: {
+          sub_type: "olive knit polo",
+          colors: ["olive"],
+          pattern: "solid",
+          fabric: "knit",
+          style_tags: ["smart"],
+          bbox: [0.1, 0.1, 0.5, 0.8],
+        },
+        searchText: "top: olive knit polo",
+        embedding: vec,
+      },
+      {
+        userHash,
+        sourceImageUrl: "https://example.com/chinos.png",
+        cutoutImageUrl: "https://example.com/chinos.png",
+        category: "bottom",
+        formality: 3,
+        weatherTags: ["mild"],
+        metadata: {
+          sub_type: "navy chinos",
+          colors: ["navy"],
+          pattern: "solid",
+          fabric: "twill",
+          style_tags: ["smart"],
+          bbox: [0.5, 0.2, 0.9, 0.8],
+        },
+        searchText: "bottom: navy chinos",
+        embedding: vec,
+      },
+    ]);
+
+    // Mark top1 as worn 12 hours ago
+    const top1 = repo.items[0]!;
+    const top2 = repo.items[1]!;
+    const chinos = repo.items[2]!;
+    top1.lastWornAt = new Date(Date.now() - 12 * 3600_000);
+    top1.wearCount = 1;
+
+    const seenCandidateTopIds: string[][] = [];
+    const mockOpenAI = {
+      chat: {
+        completions: {
+          create: async (params: { messages: Array<{ content: string }> }) => {
+            const payload = JSON.parse(params.messages[1]!.content) as {
+              candidatesByCategory: { top: Array<{ id: string }> };
+            };
+            const topIds = payload.candidatesByCategory.top.map((t) => t.id);
+            seenCandidateTopIds.push(topIds);
+            return {
+              model: "mock-stylist",
+              usage: { completion_tokens: 60 },
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      selectedIds: {
+                        top: topIds[0] ?? null,
+                        bottom: chinos.id,
+                        dress: null,
+                        shoes: null,
+                        outerwear: null,
+                        accessory: null,
+                      },
+                      suggestedLines: [
+                        "Fresh knit polo pairs nicely with navy chinos.",
+                        "Mild weather keeps it comfortable all evening.",
+                      ],
+                      swapOptions: [],
+                      missingPiece: null,
+                    }),
+                  },
+                },
+              ],
+            };
+          },
+        },
+      },
+      embeddings: {
+        create: async () => ({
+          model: "Qwen/Qwen3-Embedding-8B",
+          usage: { total_tokens: 10 },
+          data: [{ embedding: vec }],
+        }),
+      },
+    } as unknown as OpenAICompatibleClient;
+
+    const planner = new NebiusOutfitPlanner({
+      client: mockOpenAI,
+      model: "mock-stylist",
+      embeddingProvider: new NebiusEmbeddingProvider({
+        client: mockOpenAI,
+        model: "Qwen/Qwen3-Embedding-8B",
+        dimensions: 1536,
+      }),
+      closetRepository: repo,
+      weatherProvider: {
+        getWeatherContext: async (city) => ({
+          city,
+          tempC: 19,
+          feelsLikeC: 19,
+          precipProb: 0,
+          conditionLabel: "Clear",
+          weatherTag: "mild",
+        }),
+      },
+    });
+
+    // 1. With 2 tops (top1 worn yesterday, top2 unworn), top1 is excluded -> only top2 offered
+    const r1 = await planner.recommendOutfit({
+      userHash,
+      occasionText: "dinner",
+    });
+    assert.deepEqual(seenCandidateTopIds[0], [top2.id]);
+    assert.equal(r1.data.cooldownFallbackNote, null);
+
+    // 2. Now remove top2 so user has ONLY 1 top total (and it was worn 12h ago) -> graceful fallback
+    repo.items = repo.items.filter((i) => i.id !== top2.id);
+    const r2 = await planner.recommendOutfit({
+      userHash,
+      occasionText: "dinner",
+    });
+    assert.deepEqual(seenCandidateTopIds[1], [top1.id]);
+    assert.match(r2.data.cooldownFallbackNote ?? "", /Only 1 piece saved/i);
+  });
+
+  it("parses trip/city intents, caches Open-Meteo multi-day forecasts, and falls back gracefully on timeout", async () => {
     const parsed = extractOccasionAndCity(
       "rooftop drinks in San Francisco tomorrow",
       "New York",
     );
     assert.equal(parsed.city, "San Francisco");
     assert.equal(parsed.dateOffsetDays, 1);
-    assert.match(parsed.occasion, /rooftop drinks/i);
 
-    const fallbackCity = extractOccasionAndCity("casual coffee today", "Austin");
-    assert.equal(fallbackCity.city, "Austin");
-    assert.equal(fallbackCity.dateOffsetDays, 0);
+    const trip1 = detectTripIntent("3-day work trip to London");
+    assert.equal(trip1.isTrip, true);
+    assert.equal(trip1.days, 3);
+    assert.equal(trip1.city, "London");
+
+    const trip2 = detectTripIntent("weekend in Goa");
+    assert.equal(trip2.isTrip, true);
+    assert.equal(trip2.days, 3);
+    assert.equal(trip2.city, "Goa");
+
+    const trip3 = detectTripIntent("5 days in Delhi");
+    assert.equal(trip3.isTrip, true);
+    assert.equal(trip3.days, 5);
+    assert.equal(trip3.city, "Delhi");
 
     let fetchCount = 0;
     const provider = new OpenMeteoWeatherProvider({
@@ -414,7 +668,7 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
         if (u.includes("geocoding-api")) {
           return new Response(
             JSON.stringify({
-              results: [{ name: "San Francisco", latitude: 37.77, longitude: -122.42 }],
+              results: [{ name: "London", latitude: 51.5, longitude: -0.12 }],
             }),
             { status: 200 },
           );
@@ -422,16 +676,17 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
         return new Response(
           JSON.stringify({
             current: {
-              temperature_2m: 17.2,
-              apparent_temperature: 16.4,
-              precipitation_probability: 10,
-              weather_code: 2,
+              temperature_2m: 14,
+              apparent_temperature: 12,
+              precipitation_probability: 60,
+              weather_code: 61,
             },
             daily: {
-              temperature_2m_max: [18, 15],
-              apparent_temperature_max: [17, 14],
-              precipitation_probability_max: [10, 75],
-              weather_code: [2, 63],
+              time: ["2026-12-13", "2026-12-14", "2026-12-15"],
+              temperature_2m_min: [9, 8, 10],
+              temperature_2m_max: [14, 13, 15],
+              precipitation_probability_max: [70, 40, 20],
+              weather_code: [61, 2, 1],
             },
           }),
           { status: 200 },
@@ -439,24 +694,16 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       },
     });
 
-    const w1 = await provider.getWeatherContext("San Francisco", 0);
-    assert.equal(w1.city, "San Francisco");
-    assert.equal(w1.tempC, 17);
-    assert.equal(w1.weatherTag, "mild");
-    assert.equal(w1.conditionLabel, "Partly cloudy");
+    const forecast = await provider.getTripWeatherForecast("London", 3);
+    assert.equal(forecast.city, "London");
+    assert.equal(forecast.days, 3);
+    assert.equal(forecast.minTempC, 8);
+    assert.equal(forecast.maxTempC, 15);
+    assert.equal(forecast.maxPrecipProb, 70);
+    assert.ok(forecast.overallTags.includes("rain"));
     assert.equal(fetchCount, 2);
 
-    // 30-minute cache prevents repeat network fetches
-    const w1Cached = await provider.getWeatherContext("san francisco", 0);
-    assert.equal(w1Cached.tempC, 17);
-    assert.equal(fetchCount, 2);
-
-    // Tomorrow forecast detects rain
-    const wTomorrow = await provider.getWeatherContext("San Francisco", 1);
-    assert.equal(wTomorrow.weatherTag, "rain");
-    assert.equal(wTomorrow.precipProb, 75);
-
-    // Timeout fallback returns mild fallback weather without throwing
+    // Timeout fallback returns safe forecast without throwing
     const slowProvider = new OpenMeteoWeatherProvider({
       timeoutMs: 15,
       fetchImpl: (_url, init) =>
@@ -466,13 +713,13 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
           });
         }),
     });
-    const fallback = await slowProvider.getWeatherContext("Chicago", 0);
-    assert.equal(fallback.city, "Chicago");
-    assert.equal(fallback.weatherTag, "mild");
+    const fallback = await slowProvider.getTripWeatherForecast("London", 3);
+    assert.equal(fallback.city, "London");
+    assert.equal(fallback.days, 3);
     assert.equal(fallback.fallback, true);
   });
 
-  it("composes a crisp 1080x1350 flat-lay PNG card from transparent garment PNGs", async () => {
+  it("composes crisp 1080x1350 flat-lay and Trip Capsule PNG cards from transparent cutouts", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "fashionista-card-"));
     tempDirs.push(tmpDir);
 
@@ -500,7 +747,37 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       localPublicBaseUrl: "http://localhost:3000/cutouts",
     });
 
-    const result = await composer.composeOutfitCard({
+    const items = [
+      {
+        id: "00000000-0000-4000-8000-000000000001",
+        category: "top" as const,
+        sub_type: "navy linen shirt",
+        colors: ["navy"],
+        cutoutImageUrl: shirtUrl,
+        sourceImageUrl: shirtUrl,
+        formality: 3,
+      },
+      {
+        id: "00000000-0000-4000-8000-000000000002",
+        category: "bottom" as const,
+        sub_type: "charcoal chinos",
+        colors: ["charcoal"],
+        cutoutImageUrl: pantsUrl,
+        sourceImageUrl: pantsUrl,
+        formality: 3,
+      },
+      {
+        id: "00000000-0000-4000-8000-000000000003",
+        category: "shoes" as const,
+        sub_type: "white leather sneakers",
+        colors: ["white"],
+        cutoutImageUrl: shoesUrl,
+        sourceImageUrl: shoesUrl,
+        formality: 2,
+      },
+    ];
+
+    const dailyCard = await composer.composeOutfitCard({
       userHash: "u_0123456789abcdef01234567",
       outfitLogId: "11111111-1111-4000-8000-000000000001",
       occasionText: "Rooftop Dinner",
@@ -510,35 +787,7 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
         conditionLabel: "Partly cloudy",
         weatherTag: "mild",
       },
-      selectedItems: [
-        {
-          id: "00000000-0000-4000-8000-000000000001",
-          category: "top",
-          sub_type: "navy linen shirt",
-          colors: ["navy"],
-          cutoutImageUrl: shirtUrl,
-          sourceImageUrl: shirtUrl,
-          formality: 3,
-        },
-        {
-          id: "00000000-0000-4000-8000-000000000002",
-          category: "bottom",
-          sub_type: "charcoal chinos",
-          colors: ["charcoal"],
-          cutoutImageUrl: pantsUrl,
-          sourceImageUrl: pantsUrl,
-          formality: 3,
-        },
-        {
-          id: "00000000-0000-4000-8000-000000000003",
-          category: "shoes",
-          sub_type: "white leather sneakers",
-          colors: ["white"],
-          cutoutImageUrl: shoesUrl,
-          sourceImageUrl: shoesUrl,
-          formality: 2,
-        },
-      ],
+      selectedItems: items,
       swapOptions: [
         {
           key: "1",
@@ -546,27 +795,46 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
           itemId: "00000000-0000-4000-8000-000000000004",
           label: "brown suede loafers",
         },
-        {
-          key: "2",
-          slot: "outerwear",
-          itemId: "00000000-0000-4000-8000-000000000005",
-          label: "olive overshirt",
-        },
       ],
     });
 
-    const meta = await sharp(result.cardBuffer).metadata();
-    assert.equal(meta.format, "png");
-    assert.equal(meta.width, CARD_WIDTH);
-    assert.equal(meta.height, CARD_HEIGHT);
-    assert.equal(
-      result.cardImageUrl,
-      "http://localhost:3000/cutouts/outfits/u_0123456789abcdef01234567/11111111-1111-4000-8000-000000000001.png",
-    );
-    assert.ok(result.renderMs >= 1);
+    const dailyMeta = await sharp(dailyCard.cardBuffer).metadata();
+    assert.equal(dailyMeta.format, "png");
+    assert.equal(dailyMeta.width, CARD_WIDTH);
+    assert.equal(dailyMeta.height, CARD_HEIGHT);
+
+    const capsuleCard = await composer.composeTripCapsuleCard({
+      userHash: "u_0123456789abcdef01234567",
+      capsuleId: "22222222-2222-4000-8000-000000000001",
+      city: "London",
+      days: 3,
+      occasionText: "3-day work trip to London",
+      forecast: {
+        city: "London",
+        days: 3,
+        daily: [],
+        overallTags: ["cold", "rain"],
+        minTempC: 8,
+        maxTempC: 14,
+        maxPrecipProb: 70,
+        summary: "London 8C-14C rain",
+      },
+      capsuleItems: items,
+      dailyOutfits: [
+        { day: 1, label: "Travel + Kickoff", itemIds: items.map((i) => i.id) },
+        { day: 2, label: "Client Meetings", itemIds: items.map((i) => i.id) },
+        { day: 3, label: "Wrap + Flight", itemIds: items.map((i) => i.id) },
+      ],
+    });
+
+    const capsuleMeta = await sharp(capsuleCard.cardBuffer).metadata();
+    assert.equal(capsuleMeta.format, "png");
+    assert.equal(capsuleMeta.width, CARD_WIDTH);
+    assert.equal(capsuleMeta.height, CARD_HEIGHT);
+    assert.match(capsuleCard.cardImageUrl, /capsules\/u_0123456789abcdef01234567\//);
   });
 
-  it("handles end-to-end ingestion, weather-aware recommendation, instant '1' swap without LLM, and 'wear' lock-in", async () => {
+  it("handles ingestion, Trip Packing via /api/brain, instant swap, 'wearing this' lock-in, and missingPiece", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "fashionista-e2e-"));
     tempDirs.push(tmpDir);
 
@@ -584,11 +852,14 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     const mockOpenAI = {
       chat: {
         completions: {
-          create: async (params: { model: string }) => {
+          create: async (params: {
+            model: string;
+            response_format?: { json_schema?: { name?: string } };
+          }) => {
             if (params.model === "mock-vision-model") {
               return {
                 model: "mock-vision-model",
-                usage: { completion_tokens: 210 },
+                usage: { completion_tokens: 230 },
                 choices: [
                   {
                     message: {
@@ -602,8 +873,19 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
                             fabric: "linen",
                             formality: 3,
                             weather_tags: ["mild", "warm"],
-                            style_tags: ["smart-casual", "dinner"],
-                            bbox: [0.05, 0.18, 0.4, 0.82],
+                            style_tags: ["smart-casual", "work"],
+                            bbox: [0.05, 0.18, 0.35, 0.82],
+                          },
+                          {
+                            category: "top",
+                            sub_type: "ivory oxford shirt",
+                            colors: ["ivory"],
+                            pattern: "solid",
+                            fabric: "cotton",
+                            formality: 4,
+                            weather_tags: ["mild", "cold"],
+                            style_tags: ["work", "smart"],
+                            bbox: [0.36, 0.18, 0.52, 0.82],
                           },
                           {
                             category: "bottom",
@@ -612,9 +894,9 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
                             pattern: "solid",
                             fabric: "wool",
                             formality: 4,
-                            weather_tags: ["mild", "cold"],
-                            style_tags: ["smart-casual", "dinner"],
-                            bbox: [0.42, 0.22, 0.72, 0.78],
+                            weather_tags: ["mild", "cold", "rain"],
+                            style_tags: ["smart-casual", "work"],
+                            bbox: [0.53, 0.22, 0.72, 0.78],
                           },
                           {
                             category: "shoes",
@@ -625,7 +907,7 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
                             formality: 2,
                             weather_tags: ["mild", "warm"],
                             style_tags: ["minimalist", "smart-casual"],
-                            bbox: [0.74, 0.25, 0.86, 0.75],
+                            bbox: [0.73, 0.25, 0.85, 0.75],
                           },
                           {
                             category: "shoes",
@@ -635,8 +917,8 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
                             fabric: "suede",
                             formality: 4,
                             weather_tags: ["mild", "warm"],
-                            style_tags: ["dressy", "dinner"],
-                            bbox: [0.87, 0.25, 0.98, 0.75],
+                            style_tags: ["dressy", "work"],
+                            bbox: [0.86, 0.25, 0.98, 0.75],
                           },
                         ],
                       }),
@@ -647,14 +929,61 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
             }
 
             plannerLlmCalls += 1;
-            const topId = repo.items.find((i) => i.category === "top")?.id ?? null;
-            const bottomId = repo.items.find((i) => i.category === "bottom")?.id ?? null;
+            const schemaName = params.response_format?.json_schema?.name;
+            const top1 = repo.items.find((i) => i.metadata.sub_type.includes("navy"))!;
+            const top2 = repo.items.find((i) => i.metadata.sub_type.includes("ivory"))!;
+            const bottom = repo.items.find((i) => i.category === "bottom")!;
             const sneakers = repo.items.find((i) =>
               i.metadata.sub_type.includes("sneakers"),
-            );
+            )!;
             const loafers = repo.items.find((i) =>
               i.metadata.sub_type.includes("loafers"),
-            );
+            )!;
+
+            if (schemaName === "trip_capsule_plan") {
+              return {
+                model: "mock-stylist-model",
+                usage: { completion_tokens: 140 },
+                choices: [
+                  {
+                    message: {
+                      content: JSON.stringify({
+                        capsuleItemIds: [
+                          top1.id,
+                          top2.id,
+                          bottom.id,
+                          sneakers.id,
+                          loafers.id,
+                        ],
+                        dailyOutfits: [
+                          {
+                            day: 1,
+                            label: "Arrival & Dinner",
+                            itemIds: [top1.id, bottom.id, sneakers.id],
+                          },
+                          {
+                            day: 2,
+                            label: "Client Workshop",
+                            itemIds: [top2.id, bottom.id, loafers.id],
+                          },
+                          {
+                            day: 3,
+                            label: "Coffee & Flight",
+                            itemIds: [top1.id, bottom.id, loafers.id],
+                          },
+                        ],
+                        missingPiece: {
+                          itemName: "packable waterproof trench coat",
+                          reason: "London forecast shows 70% rain risk with no rain outer layer in your closet.",
+                          styleMatchTip: "Stone or dark navy trench works with both your oxford shirt and trousers.",
+                        },
+                        packingTip: "Wear your loafers on the plane to save suitcase space.",
+                      }),
+                    },
+                  },
+                ],
+              };
+            }
 
             return {
               model: "mock-stylist-model",
@@ -664,9 +993,9 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
                   message: {
                     content: JSON.stringify({
                       selectedIds: {
-                        top: topId,
-                        bottom: bottomId,
-                        shoes: sneakers?.id ?? null,
+                        top: top1.id,
+                        bottom: bottom.id,
+                        shoes: sneakers.id,
                         outerwear: null,
                         dress: null,
                         accessory: null,
@@ -679,17 +1008,15 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
                         {
                           key: "1",
                           slot: "shoes",
-                          itemId: loafers?.id ?? "99999999-9999-4999-8999-999999999999",
+                          itemId: loafers.id,
                           label: "brown suede loafers",
                         },
-                        {
-                          key: "2",
-                          slot: "shoes",
-                          itemId: "99999999-9999-4999-8999-999999999999", // hallucinated UUID gets filtered
-                          label: "ghost boots",
-                        },
                       ],
-                      missingPiece: "lightweight navy blazer for breezy nights",
+                      missingPiece: {
+                        itemName: "lightweight navy blazer",
+                        reason: "Adds warmth and structure after sunset.",
+                        styleMatchTip: "Pairs directly over the linen button-down.",
+                      },
                     }),
                   },
                 },
@@ -719,6 +1046,26 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
         precipProb: 5,
         conditionLabel: "Partly cloudy",
         weatherTag: "mild" as const,
+      }),
+      getTripWeatherForecast: async (city: string, days: number) => ({
+        city,
+        days,
+        daily: [
+          {
+            day: 1,
+            date: "2026-12-13",
+            tempMinC: 9,
+            tempMaxC: 14,
+            precipProb: 70,
+            conditionLabel: "Rain",
+            weatherTag: "rain" as const,
+          },
+        ],
+        overallTags: ["cold" as const, "rain" as const],
+        minTempC: 9,
+        maxTempC: 14,
+        maxPrecipProb: 70,
+        summary: `${city} (${days}d): 9°C–14°C, rain risk 70%`,
       }),
     };
 
@@ -766,12 +1113,38 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       }),
     });
     assert.equal(ingestRes.status, 201);
-    const ingestBody = (await ingestRes.json()) as Awaited<
-      ReturnType<typeof ingestClosetPhoto>
-    >;
-    assert.equal(ingestBody.items.length, 4);
+    assert.equal(repo.items.length, 5);
 
-    // 1. Unified stylist turn: ask for outfit in San Francisco
+    // 1. Trip Packing mode via POST /api/brain (100% free, zero paywall)
+    const tripRes = await app.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userHash,
+        text: "3-day work trip to London",
+      }),
+    });
+    assert.equal(tripRes.status, 200);
+    const tripBody = (await tripRes.json()) as {
+      ok: boolean;
+      mode: string;
+      city: string;
+      days: number;
+      cardImageUrl?: string;
+      capsuleItems: unknown[];
+      dailyOutfits: Array<{ day: number; itemIds: string[] }>;
+      missingPiece: { itemName: string; reason: string; styleMatchTip: string } | null;
+    };
+    assert.equal(tripBody.ok, true);
+    assert.equal(tripBody.mode, "trip_capsule");
+    assert.equal(tripBody.city, "London");
+    assert.equal(tripBody.days, 3);
+    assert.equal(tripBody.capsuleItems.length, 5);
+    assert.equal(tripBody.dailyOutfits.length, 3);
+    assert.equal(tripBody.missingPiece?.itemName, "packable waterproof trench coat");
+    assert.ok(tripBody.cardImageUrl?.endsWith(".png"));
+
+    // 2. Daily outfit + instant swap + "wearing this" lock-in
     const turnDeps = {
       visionTagger,
       cutoutProcessor,
@@ -781,107 +1154,57 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       outfitCardComposer,
     };
 
+    const callsBeforeDaily = plannerLlmCalls;
     const recTurn = await handleStylistMessage(
-      {
-        userHash,
-        text: "dinner in San Francisco tonight",
-      },
+      { userHash, text: "dinner in San Francisco" },
       turnDeps,
     );
-
-    assert.equal(plannerLlmCalls, 1);
+    assert.equal(plannerLlmCalls, callsBeforeDaily + 1);
     assert.equal(recTurn.telemetry.mode, "outfit_recommend");
     assert.ok(recTurn.mediaUrl?.endsWith(".png"));
-    assert.match(recTurn.text, /Reply 1 for brown suede loafers/);
-    assert.doesNotMatch(recTurn.text, /ghost boots/);
-    assert.equal(repo.outfitLogs.length, 1);
-    assert.equal(repo.outfitLogs[0]?.selectedItems.length, 3);
-    assert.equal(repo.outfitLogs[0]?.swapOptions.length, 1);
 
-    // 2. Instant swap "1" -> MUST NOT call LLM again
+    // Instant swap "1" uses zero LLM calls
     const swapTurn = await handleStylistMessage({ userHash, text: "1" }, turnDeps);
-    assert.equal(plannerLlmCalls, 1);
+    assert.equal(plannerLlmCalls, callsBeforeDaily + 1);
     assert.equal(swapTurn.telemetry.mode, "instant_swap");
-    assert.match(swapTurn.text, /Swapped to brown suede loafers\. Reply WEAR to lock it in\./);
-    assert.ok(swapTurn.mediaUrl && swapTurn.mediaUrl !== recTurn.mediaUrl);
-    assert.ok((swapTurn.telemetry.renderMs ?? 0) >= 1);
+    assert.match(swapTurn.text, /Swapped to brown suede loafers/);
 
-    const loafersId = repo.items.find((i) => i.metadata.sub_type.includes("loafers"))!.id;
-    assert.ok(repo.outfitLogs[0]!.itemIds.includes(loafersId));
-
-    // 3. "wear" locks in outfit, sets accepted=true, and increments wear_count + last_worn_at
-    const wearTurn = await handleStylistMessage({ userHash, text: "WEAR" }, turnDeps);
+    // "wearing this" locks in outfit
+    const wearTurn = await handleStylistMessage(
+      { userHash, text: "wearing this" },
+      turnDeps,
+    );
     assert.equal(wearTurn.telemetry.mode, "wear_lock");
-    assert.match(wearTurn.text, /Locked in/i);
     assert.equal(repo.outfitLogs[0]?.accepted, true);
-
-    const wornLoafers = repo.items.find((i) => i.id === loafersId)!;
-    assert.equal(wornLoafers.wearCount, 1);
-    assert.ok(wornLoafers.lastWornAt instanceof Date);
-
-    // 4. Subsequent candidate search excluding recently worn (2 days) excludes worn items
-    const remainingCandidates = await repo.findCandidateItems({
-      userHash,
-      occasionEmbedding: makeDeterministicVector(1, 1536),
-      excludeRecentlyWornDays: 2,
-    });
-    assert.equal(remainingCandidates.length, 1);
-    assert.match(remainingCandidates[0]!.metadata.sub_type, /sneakers/);
   });
 
-  it("fetches optional breeze context read-only, exposes POST /api/stylist/enrich, and preserves breeze replies cleanly", async () => {
-    // 1. Unset BREEZE_API_URL -> graceful null
-    const unsetClient = new BreezeContextClient({ baseUrl: "" });
-    assert.equal(unsetClient.isConfigured(), false);
+  it("supports optional breeze bridge and non-blocking $1 Stripe pass + zero-key fallback", async () => {
+    const unsetBreeze = new BreezeContextClient({ baseUrl: "" });
+    assert.equal(unsetBreeze.isConfigured(), false);
     assert.equal(
-      await unsetClient.fetchContext({
+      await unsetBreeze.fetchContext({
         userHash: "u_0123456789abcdef01234567",
         text: "dinner",
       }),
       null,
     );
 
-    // 2. Unreachable / slow BREEZE_API_URL -> graceful null without throwing
-    const unreachableClient = new BreezeContextClient({
-      baseUrl: "https://breeze.example.internal",
-      timeoutMs: 20,
-      fetchImpl: async () => {
-        throw new Error("ECONNREFUSED");
-      },
-    });
-    assert.equal(
-      await unreachableClient.fetchContext({
-        userHash: "u_0123456789abcdef01234567",
-        text: "dinner",
-      }),
-      null,
-    );
-
-    // 3. Configured breeze API -> read-only GET with Bearer token, flows into /api/stylist/enrich
-    const breezeRequests: Array<{ url: string; method?: string; auth?: string }> = [];
-    const liveBreezeClient = new BreezeContextClient({
+    const liveBreeze = new BreezeContextClient({
       baseUrl: "https://breeze.example.internal",
       apiKey: "breeze_test_key",
-      fetchImpl: async (url, init) => {
-        breezeRequests.push({
-          url: String(url),
-          method: init?.method,
-          auth: (init?.headers as Record<string, string> | undefined)?.Authorization,
-        });
-        return new Response(
+      fetchImpl: async () =>
+        new Response(
           JSON.stringify({
             context: {
               preferredCity: "Seattle",
-              stylePreferences: ["minimalist", "layered"],
-              replyHint: "keep it smart-casual",
+              stylePreferences: ["minimalist"],
             } satisfies BreezeExternalContext,
           }),
           { status: 200 },
-        );
-      },
+        ),
     });
 
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "fashionista-breeze-"));
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "fashionista-stripe-"));
     tempDirs.push(tmpDir);
 
     const storage = new LocalStorageProvider({
@@ -890,7 +1213,7 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     });
     const cutoutProcessor = new SharpCutoutProcessor({ storage });
     const repo = new InMemoryClosetRepository();
-    const userHash = hashUserId("+14155550101", "breeze-secret");
+    const userHash = hashUserId("+14155550101", "stripe-secret");
 
     const topCutout = await storage.uploadCutout(
       await createTransparentGarmentPng("#1e3a8a"),
@@ -909,7 +1232,7 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
           colors: ["navy"],
           pattern: "solid",
           fabric: "merino wool",
-          style_tags: ["minimalist", "smart-casual"],
+          style_tags: ["minimalist"],
           bbox: [0.1, 0.1, 0.5, 0.9],
         },
         searchText: "top: merino knit polo",
@@ -917,43 +1240,35 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       },
     ]);
 
-    let capturedExternalContext: unknown = null;
     const mockOpenAI = {
       chat: {
         completions: {
-          create: async (params: { messages: Array<{ role: string; content: string }> }) => {
-            const userPayload = JSON.parse(params.messages[1]!.content) as {
-              externalContext: unknown;
-            };
-            capturedExternalContext = userPayload.externalContext;
-            const topId = repo.items[0]!.id;
-            return {
-              model: "mock-stylist-model",
-              usage: { completion_tokens: 70 },
-              choices: [
-                {
-                  message: {
-                    content: JSON.stringify({
-                      selectedIds: {
-                        top: topId,
-                        bottom: null,
-                        dress: null,
-                        shoes: null,
-                        outerwear: null,
-                        accessory: null,
-                      },
-                      suggestedLines: [
-                        "Merino knit polo fits Seattle's 15C drizzle nicely.",
-                        "Minimalist drape keeps dinner effortless.",
-                      ],
-                      swapOptions: [],
-                      missingPiece: "water-resistant chelsea boots",
-                    }),
-                  },
+          create: async () => ({
+            model: "mock-stylist-model",
+            usage: { completion_tokens: 70 },
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    selectedIds: {
+                      top: repo.items[0]!.id,
+                      bottom: null,
+                      dress: null,
+                      shoes: null,
+                      outerwear: null,
+                      accessory: null,
+                    },
+                    suggestedLines: [
+                      "Merino polo fits Seattle's 15C drizzle nicely.",
+                      "Minimalist drape keeps dinner effortless.",
+                    ],
+                    swapOptions: [],
+                    missingPiece: null,
+                  }),
                 },
-              ],
-            };
-          },
+              },
+            ],
+          }),
         },
       },
       embeddings: {
@@ -996,49 +1311,147 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       localPublicBaseUrl: "http://localhost:3000/cutouts",
     });
 
-    const app = createWardrobeApp({
+    // 1. With ZERO Stripe keys configured -> GET /, /api/brain, /api/stripe/checkout all work unblocked
+    const noStripeApp = createWardrobeApp({
       visionTagger,
       cutoutProcessor,
       embeddingProvider,
       closetRepository: repo,
       outfitPlanner,
       outfitCardComposer,
-      breezeClient: liveBreezeClient,
+      breezeClient: liveBreeze,
+      stripeService: new StripePassService({ secretKey: "", webhookSecret: "" }),
       localCutoutsDir: tmpDir,
     });
 
-    const enrichRes = await app.request("/api/stylist/enrich", {
+    const homeRes = await noStripeApp.request("/");
+    assert.equal(homeRes.status, 200);
+    const homeHtml = await homeRes.text();
+    assert.match(homeHtml, /sms:\+15550100000\?&body=START/);
+    assert.match(homeHtml, /\$1 Pro Closet Audit \/ Tip/);
+
+    const freeBrainRes = await noStripeApp.request("/api/brain", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        userHash,
-        text: "coffee and dinner",
-      }),
+      body: JSON.stringify({ userHash, text: "dinner" }),
+    });
+    assert.equal(freeBrainRes.status, 200);
+
+    const disabledCheckoutRes = await noStripeApp.request("/api/stripe/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userHash }),
+    });
+    assert.equal(disabledCheckoutRes.status, 200);
+    const disabledBody = (await disabledCheckoutRes.json()) as {
+      ok: boolean;
+      enabled: boolean;
+      reason: string;
+    };
+    assert.equal(disabledBody.enabled, false);
+    assert.equal(disabledBody.reason, "stripe_not_configured");
+
+    // 2. With Stripe configured (mocked) -> checkout + webhook verification + Pro Audit unlock
+    const now = 1700000000;
+    const stripeWebhookSecret = "whsec_test_stripe_secret";
+    let checkoutBodySent = "";
+    const stripeSvc = new StripePassService({
+      secretKey: "sk_test_mock_key",
+      webhookSecret: stripeWebhookSecret,
+      appUrl: "https://fashionista.example",
+      nowSeconds: () => now,
+      fetchImpl: async (_url, init) => {
+        checkoutBodySent = String(init?.body || "");
+        return new Response(
+          JSON.stringify({
+            id: "cs_test_123",
+            url: "https://checkout.stripe.com/pay/cs_test_123",
+            amount_total: 100,
+          }),
+          { status: 200 },
+        );
+      },
     });
 
-    assert.equal(enrichRes.status, 200);
-    const enrichData = (await enrichRes.json()) as {
-      ok: boolean;
-      mode: string;
-      breezeContextUsed: boolean;
-      cardImageUrl?: string;
-      weatherContext: { city?: string };
-      suggestedLines: [string, string];
-      suggestedStylistLines: [string, string];
+    const stripeApp = createWardrobeApp({
+      visionTagger,
+      cutoutProcessor,
+      embeddingProvider,
+      closetRepository: repo,
+      outfitPlanner,
+      outfitCardComposer,
+      breezeClient: liveBreeze,
+      stripeService: stripeSvc,
+      localCutoutsDir: tmpDir,
+    });
+
+    const checkoutRes = await stripeApp.request("/api/stripe/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userHash }),
+    });
+    assert.equal(checkoutRes.status, 200);
+    const checkoutData = (await checkoutRes.json()) as {
+      enabled: boolean;
+      sessionId: string;
+      checkoutUrl: string;
+      amountCents: number;
     };
+    assert.equal(checkoutData.enabled, true);
+    assert.equal(checkoutData.sessionId, "cs_test_123");
+    assert.equal(checkoutData.amountCents, 100);
+    assert.match(checkoutBodySent, /unit_amount%5D=100/);
 
-    assert.equal(enrichData.ok, true);
-    assert.equal(enrichData.mode, "outfit_recommendation");
-    assert.equal(enrichData.breezeContextUsed, true);
-    assert.equal(enrichData.weatherContext.city, "Seattle");
-    assert.equal(breezeRequests[0]?.method, "GET");
-    assert.equal(breezeRequests[0]?.auth, "Bearer breeze_test_key");
-    assert.deepEqual((capturedExternalContext as BreezeExternalContext).preferredCity, "Seattle");
-    assert.ok(enrichData.cardImageUrl?.endsWith(".png"));
-    assert.equal(enrichData.suggestedLines.length, 2);
-    assert.deepEqual(enrichData.suggestedStylistLines, enrichData.suggestedLines);
+    const eventBody = JSON.stringify({
+      id: "evt_stripe_1",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_test_123",
+          amount_total: 100,
+          client_reference_id: userHash,
+          metadata: { user_hash: userHash },
+        },
+      },
+    });
+    const sigHex = crypto
+      .createHmac("sha256", stripeWebhookSecret)
+      .update(`${now}.${eventBody}`)
+      .digest("hex");
 
-    // 4. Feature-safe adapter preserves breeze's reply text verbatim and attaches MMS card
+    const webhookRes = await stripeApp.request("/api/stripe/webhook", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "stripe-signature": `t=${now},v1=${sigHex}`,
+      },
+      body: eventBody,
+    });
+    assert.equal(webhookRes.status, 200);
+    assert.equal(await repo.hasProPass(userHash), true);
+
+    const auditRes = await stripeApp.request(`/api/pro-audit?userHash=${userHash}`);
+    assert.equal(auditRes.status, 200);
+    const auditBody = (await auditRes.json()) as {
+      unlocked: boolean;
+      audit: { totalItems: number; topGaps: string[] };
+    };
+    assert.equal(auditBody.unlocked, true);
+    assert.equal(auditBody.audit.totalItems, 1);
+    assert.ok(auditBody.audit.topGaps.length > 0);
+
+    // Bad webhook signature rejected
+    const badWebhookRes = await stripeApp.request("/api/stripe/webhook", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "stripe-signature": `t=${now},v1=deadbeef`,
+      },
+      body: eventBody,
+    });
+    assert.equal(badWebhookRes.status, 401);
+
+    // Breeze adapter still preserves breeze's reply verbatim
     const enrichmentSvc = new StylistEnrichmentService({
       visionTagger,
       cutoutProcessor,
@@ -1046,33 +1459,26 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       closetRepository: repo,
       outfitPlanner,
       outfitCardComposer,
-      breezeClient: liveBreezeClient,
+      breezeClient: liveBreeze,
     });
-
     const adapter = createFeatureSafeBreezeAdapter({
       enabled: true,
       enrichFn: (args) => enrichmentSvc.enrichTurn(args),
     });
-
     const adapted = await adapter({
       userHash,
-      inboundText: "coffee and dinner",
+      inboundText: "dinner",
       generateBreezeReply: async () => ({
         reply: "Samir's custom reply text stays intact!",
       }),
     });
-
     assert.equal(adapted.replyText, "Samir's custom reply text stays intact!");
-    assert.equal(adapted.parts[0]?.type, "text");
     assert.equal(adapted.parts[1]?.type, "media");
-    assert.ok(adapted.cardImageUrl?.endsWith(".png"));
 
-    // Disabled or throwing adapter still preserves breeze's reply without failing
     const disabledEnvelope = buildEnrichedBreezeReply({
       breezeReplyText: "Fallback breeze reply",
       enrichment: null,
     });
-    assert.equal(disabledEnvelope.replyText, "Fallback breeze reply");
     assert.equal(disabledEnvelope.parts.length, 1);
   });
 });

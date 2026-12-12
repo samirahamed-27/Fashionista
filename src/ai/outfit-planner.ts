@@ -5,21 +5,29 @@ import {
 } from "../services/weather.js";
 import {
   GARMENT_CATEGORIES,
+  HERO_CATEGORIES,
   OutfitSelectionSchema,
   SWAP_SLOTS,
+  TripCapsuleSelectionSchema,
   UserHashSchema,
   type CandidateClosetItem,
   type ClosetRepository,
   type EmbeddingProvider,
   type GarmentCategory,
+  type MissingPiece,
   type NebiusResult,
   type OutfitPlanner,
   type OutfitRecommendationResult,
   type OutfitSelection,
+  type PlanTripCapsuleInput,
   type RecommendOutfitInput,
   type SelectedOutfitItemSnapshot,
   type SwapOption,
   type SwapSlot,
+  type TripCapsuleResult,
+  type TripCapsuleSelection,
+  type TripDayOutfit,
+  type TripWeatherForecast,
   type WeatherContext,
 } from "../types/wardrobe.js";
 import {
@@ -103,6 +111,17 @@ export function clampStylistLines(
   return [l1, l2];
 }
 
+const MISSING_PIECE_JSON_SCHEMA = {
+  type: ["object", "null"],
+  additionalProperties: false,
+  required: ["itemName", "reason", "styleMatchTip"],
+  properties: {
+    itemName: { type: "string" },
+    reason: { type: "string" },
+    styleMatchTip: { type: "string" },
+  },
+} as const;
+
 export const OUTFIT_SELECTION_JSON_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -141,7 +160,42 @@ export const OUTFIT_SELECTION_JSON_SCHEMA = {
         },
       },
     },
-    missingPiece: { type: ["string", "null"] },
+    missingPiece: MISSING_PIECE_JSON_SCHEMA,
+  },
+} as const;
+
+export const TRIP_CAPSULE_JSON_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["capsuleItemIds", "dailyOutfits", "missingPiece", "packingTip"],
+  properties: {
+    capsuleItemIds: {
+      type: "array",
+      minItems: 1,
+      maxItems: 6,
+      items: { type: "string" },
+    },
+    dailyOutfits: {
+      type: "array",
+      minItems: 1,
+      maxItems: 7,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["day", "label", "itemIds"],
+        properties: {
+          day: { type: "integer", minimum: 1, maximum: 7 },
+          label: { type: "string" },
+          itemIds: {
+            type: "array",
+            minItems: 1,
+            items: { type: "string" },
+          },
+        },
+      },
+    },
+    missingPiece: MISSING_PIECE_JSON_SCHEMA,
+    packingTip: { type: "string" },
   },
 } as const;
 
@@ -154,6 +208,7 @@ function sanitizeSelectionAgainstCandidates(
   rawSelection: OutfitSelection,
   candidates: CandidateClosetItem[],
   candidatesById: Map<string, CandidateClosetItem>,
+  cooldownFallbackNote: string | null,
 ): { selection: OutfitSelection; selectedItems: CandidateClosetItem[] } {
   const selectedIds: OutfitSelection["selectedIds"] = {};
   const selectedItems: CandidateClosetItem[] = [];
@@ -175,7 +230,6 @@ function sanitizeSelectionAgainstCandidates(
     }
   }
 
-  // Validate LLM-proposed swap options strictly against candidate pool & non-selected IDs
   const validSwaps: SwapOption[] = [];
   const usedSwapIds = new Set<string>();
   const usedSwapKeys = new Set<"1" | "2">();
@@ -200,7 +254,6 @@ function sanitizeSelectionAgainstCandidates(
     }
   }
 
-  // Deterministically fill up to 2 valid swaps if alternative candidates exist
   for (const key of ["1", "2"] as const) {
     if (usedSwapKeys.has(key)) continue;
     const alt = candidates.find(
@@ -222,15 +275,122 @@ function sanitizeSelectionAgainstCandidates(
 
   validSwaps.sort((a, b) => Number(a.key) - Number(b.key));
 
+  const lines: [string, string] = cooldownFallbackNote
+    ? clampStylistLines([rawSelection.suggestedLines[0], cooldownFallbackNote], 140)
+    : clampStylistLines(rawSelection.suggestedLines, 140);
+
   return {
     selection: {
       selectedIds,
-      suggestedLines: clampStylistLines(rawSelection.suggestedLines, 140),
+      suggestedLines: lines,
       swapOptions: validSwaps,
       missingPiece: rawSelection.missingPiece ?? null,
     },
     selectedItems,
   };
+}
+
+function sanitizeTripCapsuleAgainstCandidates(
+  raw: TripCapsuleSelection,
+  days: number,
+  candidates: CandidateClosetItem[],
+  candidatesById: Map<string, CandidateClosetItem>,
+): {
+  capsuleItems: CandidateClosetItem[];
+  dailyOutfits: TripDayOutfit[];
+  missingPiece: MissingPiece | null;
+  packingTip: string;
+} {
+  const seenCapsule = new Set<string>();
+  const capsuleItems: CandidateClosetItem[] = [];
+
+  for (const id of raw.capsuleItemIds) {
+    const item = candidatesById.get(id);
+    if (item && !seenCapsule.has(item.id)) {
+      seenCapsule.add(item.id);
+      capsuleItems.push(item);
+    }
+    if (capsuleItems.length >= 6) break;
+  }
+
+  // Ensure up to 5-6 versatile pieces if LLM returned fewer valid IDs
+  if (capsuleItems.length < Math.min(5, candidates.length)) {
+    for (const c of candidates) {
+      if (!seenCapsule.has(c.id)) {
+        seenCapsule.add(c.id);
+        capsuleItems.push(c);
+      }
+      if (capsuleItems.length >= Math.min(6, candidates.length)) break;
+    }
+  }
+
+  const capsuleIdSet = new Set(capsuleItems.map((i) => i.id));
+  const dailyOutfits: TripDayOutfit[] = [];
+
+  for (let d = 1; d <= days; d++) {
+    const rawDay = raw.dailyOutfits.find((o) => o.day === d) ?? raw.dailyOutfits[d - 1];
+    const validIds = (rawDay?.itemIds ?? []).filter((id) => capsuleIdSet.has(id));
+    const fallbackIds =
+      validIds.length > 0
+        ? validIds
+        : capsuleItems.slice(0, Math.min(3, capsuleItems.length)).map((i) => i.id);
+
+    dailyOutfits.push({
+      day: d,
+      label: rawDay?.label?.trim() || `Day ${d}`,
+      itemIds: fallbackIds,
+    });
+  }
+
+  return {
+    capsuleItems,
+    dailyOutfits,
+    missingPiece: raw.missingPiece ?? null,
+    packingTip: raw.packingTip.trim(),
+  };
+}
+
+function evaluateDeterministicMissingPiece(params: {
+  selectedOrCapsuleItems: CandidateClosetItem[];
+  weatherTag?: string;
+  maxPrecipProb?: number;
+  occasionText: string;
+}): MissingPiece | null {
+  const cats = new Set(params.selectedOrCapsuleItems.map((i) => i.category));
+  const labels = params.selectedOrCapsuleItems
+    .map((i) => i.metadata.sub_type.toLowerCase())
+    .join(" ");
+
+  const isRainy =
+    params.weatherTag === "rain" || (params.maxPrecipProb ?? 0) >= 45;
+  if (isRainy && !/(rain|waterproof|trench|parka|shell|anorak)/.test(labels)) {
+    return {
+      itemName: "waterproof trench or shell jacket",
+      reason: "High rain risk in the forecast without a weather-sealed outer layer.",
+      styleMatchTip: "A neutral stone or navy trench layers cleanly over your tops.",
+    };
+  }
+
+  if (
+    /\b(work|office|client|conference|meeting|interview)\b/i.test(params.occasionText) &&
+    !cats.has("outerwear")
+  ) {
+    return {
+      itemName: "tailored navy or charcoal blazer",
+      reason: "Elevates smart-casual separates for work and client settings.",
+      styleMatchTip: "Structured shoulders sharpen chinos or button-downs instantly.",
+    };
+  }
+
+  if (!cats.has("shoes")) {
+    return {
+      itemName: "versatile leather sneakers or loafers",
+      reason: "No matching footwear saved for this weather/occasion.",
+      styleMatchTip: "Minimalist leather or suede anchors the outfit cleanly.",
+    };
+  }
+
+  return null;
 }
 
 export class NebiusOutfitPlanner implements OutfitPlanner {
@@ -290,28 +450,72 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
     );
 
     const embedResult = await this.embeddingProvider.embedText(occasionQuery);
-    const excludeDays = input.excludeRecentlyWornDays ?? 2;
+    const heroCooldownDays = input.excludeRecentlyWornDays ?? 2;
 
+    // 1. Primary query: hard 48h cooldown on hero pieces (top, dress, outerwear) + weatherTag
     let candidates = await this.closetRepository.findCandidateItems({
       userHash,
       occasionEmbedding: embedResult.data,
       formalityRange: input.formalityRange,
       weatherTag: weatherContext.weatherTag,
-      excludeRecentlyWornDays: excludeDays,
+      heroCooldownDays,
       limit: 20,
     });
 
-    // If strict weatherTag filtered down to < 2 items, relax weatherTag while keeping recently-worn exclusion
+    // Relax strict weatherTag while preserving hard 48h hero cooldown if < 2 items match
     if (candidates.length < 2 && weatherContext.weatherTag) {
-      const relaxed = await this.closetRepository.findCandidateItems({
+      const relaxedWeather = await this.closetRepository.findCandidateItems({
         userHash,
         occasionEmbedding: embedResult.data,
         formalityRange: input.formalityRange,
-        excludeRecentlyWornDays: excludeDays,
+        heroCooldownDays,
         limit: 20,
       });
-      if (relaxed.length > candidates.length) {
-        candidates = relaxed;
+      if (relaxedWeather.length > candidates.length) {
+        candidates = relaxedWeather;
+      }
+    }
+
+    // 2. Check hero categories (top, dress, outerwear): fallback gracefully ONLY if < 2 hero pieces exist
+    let cooldownFallbackNote: string | null = null;
+    const availableHeroCount = candidates.filter((c) =>
+      (HERO_CATEGORIES as readonly string[]).includes(c.category),
+    ).length;
+
+    if (availableHeroCount < 2) {
+      const allWithoutCooldown = await this.closetRepository.findCandidateItems({
+        userHash,
+        occasionEmbedding: embedResult.data,
+        formalityRange: input.formalityRange,
+        limit: 20,
+      });
+
+      const existingIds = new Set(candidates.map((c) => c.id));
+      const cooledHeroItems = allWithoutCooldown.filter(
+        (c) =>
+          (HERO_CATEGORIES as readonly string[]).includes(c.category) &&
+          !existingIds.has(c.id),
+      );
+
+      // Only pull cooled-down hero items back in if user genuinely has < 2 total items in that category
+      const fallbackHeroes: CandidateClosetItem[] = [];
+      for (const heroCat of HERO_CATEGORIES) {
+        const freshInCat = candidates.filter((c) => c.category === heroCat).length;
+        const cooledInCat = cooledHeroItems.filter((c) => c.category === heroCat);
+        const totalInCat = freshInCat + cooledInCat.length;
+        if (freshInCat === 0 && totalInCat > 0 && totalInCat < 2) {
+          fallbackHeroes.push(...cooledInCat);
+        }
+      }
+
+      if (fallbackHeroes.length > 0) {
+        candidates = [...candidates, ...fallbackHeroes];
+        cooldownFallbackNote =
+          "Only 1 piece saved in this hero slot, so reusing your recently worn item.";
+      } else if (candidates.length === 0 && allWithoutCooldown.length > 0) {
+        candidates = allWithoutCooldown;
+        cooldownFallbackNote =
+          "Limited closet items available, so rotating a recently worn piece back in.";
       }
     }
 
@@ -330,7 +534,11 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
           "Text a photo of a top, bottom, or shoes to add pieces.",
         ],
         swapOptions: [],
-        missingPiece: "core outfit pieces (top, bottom, and shoes)",
+        missingPiece: {
+          itemName: "core outfit essentials",
+          reason: "Your private closet has no saved items matching this request yet.",
+          styleMatchTip: "Send a photo of 1 top, 1 bottom, and shoes to start.",
+        },
       };
 
       const log = await this.closetRepository.logOutfit({
@@ -352,6 +560,7 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
           selectedItems: [],
           selection: emptySelection,
           candidateCount: 0,
+          cooldownFallbackNote: null,
           embedTelemetry: embedResult.telemetry,
         },
         telemetry: {
@@ -374,6 +583,8 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
           colors: item.metadata.colors,
           fabric: item.metadata.fabric,
           formality: item.formality,
+          wear_count: item.wearCount,
+          last_worn_at: item.lastWornAt ? item.lastWornAt.toISOString() : null,
           weather_tags: item.weatherTags,
           style_tags: item.metadata.style_tags,
           distance: Number(item.distance.toFixed(4)),
@@ -409,9 +620,10 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
                 "You are Fashionista, a crisp, editorial personal stylist.",
                 "Select ONE cohesive outfit strictly from the candidate UUIDs provided (top + bottom + shoes + optional outerwear, or dress + shoes + optional outerwear).",
                 "NEVER invent item IDs. Use exact UUIDs from the candidate list, or null.",
+                "Prefer fresher pieces (lower wear_count, null or older last_worn_at).",
                 "Return `suggestedLines`: 2 short strings (max 140 chars TOTAL combined) referencing the actual weather and why these pieces work.",
                 "Return `swapOptions`: up to 2 real alternative candidate items (`key`: '1'|'2', `slot`: 'shoes'|'top'|'bottom'|'outerwear', `itemId`, `label`).",
-                "Return `missingPiece`: optional short suggestion if a key wardrobe piece is missing, else null.",
+                "Return `missingPiece`: `{ itemName, reason, styleMatchTip }` if a critical weather/occasion piece is missing from the user's closet, else null.",
               ].join(" "),
             },
             {
@@ -419,6 +631,7 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
               content: JSON.stringify({
                 occasion: input.occasionText,
                 weather: weatherContext,
+                cooldownFallbackNote,
                 externalContext: input.externalContext ?? null,
                 candidatesByCategory: groupedSummary,
               }),
@@ -445,7 +658,17 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
       parsedSelection,
       candidates,
       candidatesById,
+      cooldownFallbackNote,
     );
+
+    if (!selection.missingPiece) {
+      selection.missingPiece = evaluateDeterministicMissingPiece({
+        selectedOrCapsuleItems: selectedItems,
+        weatherTag: weatherContext.weatherTag,
+        maxPrecipProb: weatherContext.precipProb,
+        occasionText: input.occasionText,
+      });
+    }
 
     const llmTelemetry = computeTelemetry({
       model: responseModel,
@@ -472,6 +695,208 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
         selectedItems,
         selection,
         candidateCount: candidates.length,
+        cooldownFallbackNote,
+        embedTelemetry: embedResult.telemetry,
+      },
+      telemetry: llmTelemetry,
+    };
+  }
+
+  async planTripCapsule(
+    input: PlanTripCapsuleInput,
+  ): Promise<NebiusResult<TripCapsuleResult>> {
+    const userHash = UserHashSchema.parse(input.userHash);
+    const days = Math.max(1, Math.min(7, Math.floor(input.days)));
+
+    const forecast: TripWeatherForecast = this.weatherProvider.getTripWeatherForecast
+      ? await this.weatherProvider.getTripWeatherForecast(input.city, days)
+      : {
+          city: input.city,
+          days,
+          daily: [],
+          overallTags: ["mild"],
+          minTempC: 15,
+          maxTempC: 21,
+          maxPrecipProb: 15,
+          summary: `${input.city} (${days}d) mild`,
+          fallback: true,
+        };
+
+    const tripQuery = `${input.text} | ${forecast.summary}`;
+    const embedResult = await this.embeddingProvider.embedText(tripQuery);
+
+    const candidates = await this.closetRepository.findCandidateItems({
+      userHash,
+      occasionEmbedding: embedResult.data,
+      limit: 20,
+    });
+
+    if (candidates.length === 0) {
+      const missingPiece: MissingPiece = {
+        itemName: "versatile capsule essentials",
+        reason: `No saved wardrobe items found for your ${days}-day ${forecast.city} trip.`,
+        styleMatchTip: "Add 2 tops, 2 bottoms, 1 outer layer, and comfortable shoes.",
+      };
+      const record = await this.closetRepository.logTripCapsule({
+        userHash,
+        destinationCity: forecast.city,
+        days,
+        occasionText: input.text,
+        weatherForecast: forecast,
+        capsuleItemIds: [],
+        capsuleItems: [],
+        dailyOutfits: [],
+        missingPiece,
+        packingTip: "Send a couple photos of your go-to pieces to build a capsule.",
+        cardImageUrl: null,
+      });
+
+      return {
+        data: {
+          capsuleId: record.id,
+          city: forecast.city,
+          days,
+          occasionText: input.text,
+          forecast,
+          capsuleItems: [],
+          dailyOutfits: [],
+          missingPiece,
+          packingTip: record.packingTip,
+          embedTelemetry: embedResult.telemetry,
+        },
+        telemetry: {
+          model: this.model,
+          latencyMs: embedResult.telemetry.latencyMs,
+          tokensPerSec: null,
+        },
+      };
+    }
+
+    const grouped = groupCandidatesByCategory(candidates);
+    const candidatesById = new Map(candidates.map((c) => [c.id, c]));
+
+    const groupedSummary = Object.fromEntries(
+      GARMENT_CATEGORIES.map((cat) => [
+        cat,
+        grouped[cat].map((item) => ({
+          id: item.id,
+          sub_type: item.metadata.sub_type,
+          colors: item.metadata.colors,
+          fabric: item.metadata.fabric,
+          formality: item.formality,
+          weather_tags: item.weatherTags,
+          style_tags: item.metadata.style_tags,
+        })),
+      ]),
+    );
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const startedAtMs = performance.now();
+
+    let rawContent: string | null | undefined;
+    let responseModel = this.model;
+    let completionTokens: number | null = null;
+
+    try {
+      const response = await this.client.chat.completions.create(
+        {
+          model: this.model,
+          temperature: 0.25,
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: "trip_capsule_plan",
+              strict: true,
+              schema: TRIP_CAPSULE_JSON_SCHEMA as unknown as Record<string, unknown>,
+            },
+          },
+          messages: [
+            {
+              role: "system",
+              content: [
+                "You are Fashionista, an expert minimalist travel stylist.",
+                `Select 5-6 versatile capsule pieces from the user's closet (balancing tops, bottoms, shoes, and 1 outer layer) that mix-and-match into ${days} distinct daily outfits.`,
+                "NEVER invent item IDs. Only use exact UUIDs from the candidate list.",
+                "Every itemId inside dailyOutfits MUST also be in capsuleItemIds.",
+                "Populate `missingPiece` ({ itemName, reason, styleMatchTip }) if a key piece for the trip weather/occasion is missing, else null.",
+              ].join(" "),
+            },
+            {
+              role: "user",
+              content: JSON.stringify({
+                tripRequest: input.text,
+                days,
+                forecast,
+                externalContext: input.externalContext ?? null,
+                candidatesByCategory: groupedSummary,
+              }),
+            },
+          ],
+        },
+        { signal: controller.signal },
+      );
+
+      rawContent = response.choices[0]?.message?.content;
+      responseModel = response.model || this.model;
+      completionTokens =
+        response.usage?.completion_tokens ?? response.usage?.total_tokens ?? null;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!rawContent) {
+      throw new Error("Nebius trip capsule planner returned empty content");
+    }
+
+    const parsed = TripCapsuleSelectionSchema.parse(parseJsonContent(rawContent));
+    const sanitized = sanitizeTripCapsuleAgainstCandidates(
+      parsed,
+      days,
+      candidates,
+      candidatesById,
+    );
+
+    const missingPiece =
+      sanitized.missingPiece ??
+      evaluateDeterministicMissingPiece({
+        selectedOrCapsuleItems: sanitized.capsuleItems,
+        weatherTag: forecast.overallTags.includes("rain") ? "rain" : forecast.overallTags[0],
+        maxPrecipProb: forecast.maxPrecipProb,
+        occasionText: input.text,
+      });
+
+    const llmTelemetry = computeTelemetry({
+      model: responseModel,
+      startedAtMs,
+      tokens: completionTokens,
+    });
+
+    const record = await this.closetRepository.logTripCapsule({
+      userHash,
+      destinationCity: forecast.city,
+      days,
+      occasionText: input.text,
+      weatherForecast: forecast,
+      capsuleItemIds: sanitized.capsuleItems.map((i) => i.id),
+      capsuleItems: sanitized.capsuleItems.map(toSelectedSnapshot),
+      dailyOutfits: sanitized.dailyOutfits,
+      missingPiece,
+      packingTip: sanitized.packingTip,
+      cardImageUrl: null,
+    });
+
+    return {
+      data: {
+        capsuleId: record.id,
+        city: forecast.city,
+        days,
+        occasionText: input.text,
+        forecast,
+        capsuleItems: sanitized.capsuleItems,
+        dailyOutfits: sanitized.dailyOutfits,
+        missingPiece,
+        packingTip: sanitized.packingTip,
         embedTelemetry: embedResult.telemetry,
       },
       telemetry: llmTelemetry,

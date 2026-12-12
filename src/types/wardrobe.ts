@@ -11,6 +11,9 @@ export const GARMENT_CATEGORIES = [
 
 export type GarmentCategory = (typeof GARMENT_CATEGORIES)[number];
 
+export const HERO_CATEGORIES = ["top", "dress", "outerwear"] as const;
+export type HeroCategory = (typeof HERO_CATEGORIES)[number];
+
 export const SWAP_SLOTS = ["shoes", "top", "bottom", "outerwear"] as const;
 export type SwapSlot = (typeof SWAP_SLOTS)[number];
 
@@ -148,6 +151,7 @@ export interface CandidateItemQuery {
   formalityRange?: [number, number];
   weatherTag?: string;
   excludeRecentlyWornDays?: number;
+  heroCooldownDays?: number;
   limit?: number;
 }
 
@@ -163,6 +167,28 @@ export interface WeatherContext {
   fallback?: boolean;
 }
 
+export interface TripDayForecast {
+  day: number;
+  date: string;
+  tempMinC: number;
+  tempMaxC: number;
+  precipProb: number;
+  conditionLabel: string;
+  weatherTag: WeatherTag;
+}
+
+export interface TripWeatherForecast {
+  city: string;
+  days: number;
+  daily: TripDayForecast[];
+  overallTags: WeatherTag[];
+  minTempC: number;
+  maxTempC: number;
+  maxPrecipProb: number;
+  summary: string;
+  fallback?: boolean;
+}
+
 export interface SelectedOutfitItemSnapshot {
   id: string;
   category: GarmentCategory;
@@ -172,6 +198,14 @@ export interface SelectedOutfitItemSnapshot {
   sourceImageUrl: string;
   formality: number;
 }
+
+export const MissingPieceSchema = z.object({
+  itemName: z.string().trim().min(1),
+  reason: z.string().trim().min(1),
+  styleMatchTip: z.string().trim().min(1),
+});
+
+export type MissingPiece = z.infer<typeof MissingPieceSchema>;
 
 export const SwapOptionSchema = z.object({
   key: z.enum(["1", "2"]),
@@ -215,6 +249,58 @@ export interface UpdateOutfitSwapInput {
   cardImageUrl: string;
 }
 
+export const TripDayOutfitSchema = z.object({
+  day: z.number().int().min(1).max(7),
+  label: z.string().trim().min(1),
+  itemIds: z.array(z.string().uuid()).min(1),
+});
+
+export type TripDayOutfit = z.infer<typeof TripDayOutfitSchema>;
+
+export const TripCapsuleSelectionSchema = z.object({
+  capsuleItemIds: z.array(z.string().uuid()).min(1).max(6),
+  dailyOutfits: z.array(TripDayOutfitSchema).min(1).max(7),
+  missingPiece: MissingPieceSchema.nullable().optional(),
+  packingTip: z.string().trim().min(1),
+});
+
+export type TripCapsuleSelection = z.infer<typeof TripCapsuleSelectionSchema>;
+
+export interface NewTripCapsule {
+  userHash: string;
+  destinationCity: string;
+  days: number;
+  occasionText: string;
+  weatherForecast: TripWeatherForecast;
+  capsuleItemIds: string[];
+  capsuleItems: SelectedOutfitItemSnapshot[];
+  dailyOutfits: TripDayOutfit[];
+  missingPiece: MissingPiece | null;
+  packingTip: string;
+  cardImageUrl?: string | null;
+}
+
+export interface TripCapsuleRecord extends NewTripCapsule {
+  id: string;
+  createdAt: Date;
+}
+
+export interface ProPassRecord {
+  id: string;
+  userHash: string;
+  stripeSessionId: string;
+  amountCents: number;
+  createdAt: Date;
+}
+
+export interface ProClosetAudit {
+  totalItems: number;
+  byCategory: Record<GarmentCategory, number>;
+  formalitySpread: Record<number, number>;
+  weatherCoverage: string[];
+  topGaps: string[];
+}
+
 export interface NewConversationTurn {
   userHash: string;
   direction: "in" | "out";
@@ -241,6 +327,19 @@ export interface ClosetRepository {
     itemIds: string[];
   }): Promise<void>;
   getItemsByIds(userHash: string, itemIds: string[]): Promise<ClosetItemRecord[]>;
+  getAllUserItems(userHash: string): Promise<ClosetItemRecord[]>;
+  logTripCapsule(capsule: NewTripCapsule): Promise<TripCapsuleRecord>;
+  updateTripCapsuleCardUrl(
+    capsuleId: string,
+    userHash: string,
+    cardImageUrl: string,
+  ): Promise<void>;
+  recordProPass(params: {
+    userHash: string;
+    stripeSessionId: string;
+    amountCents: number;
+  }): Promise<ProPassRecord>;
+  hasProPass(userHash: string): Promise<boolean>;
 }
 
 export const OutfitSelectionSchema = z.object({
@@ -254,7 +353,7 @@ export const OutfitSelectionSchema = z.object({
   }),
   suggestedLines: z.tuple([z.string().trim().min(1), z.string().trim().min(1)]),
   swapOptions: z.array(SwapOptionSchema).max(2),
-  missingPiece: z.string().nullable().optional(),
+  missingPiece: MissingPieceSchema.nullable().optional(),
 });
 
 export type OutfitSelection = z.infer<typeof OutfitSelectionSchema>;
@@ -276,6 +375,28 @@ export interface OutfitRecommendationResult {
   selectedItems: CandidateClosetItem[];
   selection: OutfitSelection;
   candidateCount: number;
+  cooldownFallbackNote: string | null;
+  embedTelemetry: NebiusTelemetry;
+}
+
+export interface PlanTripCapsuleInput {
+  userHash: string;
+  text: string;
+  days: number;
+  city: string;
+  externalContext?: Record<string, unknown> | null;
+}
+
+export interface TripCapsuleResult {
+  capsuleId: string;
+  city: string;
+  days: number;
+  occasionText: string;
+  forecast: TripWeatherForecast;
+  capsuleItems: CandidateClosetItem[];
+  dailyOutfits: TripDayOutfit[];
+  missingPiece: MissingPiece | null;
+  packingTip: string;
   embedTelemetry: NebiusTelemetry;
 }
 
@@ -283,4 +404,7 @@ export interface OutfitPlanner {
   recommendOutfit(
     input: RecommendOutfitInput,
   ): Promise<NebiusResult<OutfitRecommendationResult>>;
+  planTripCapsule?(
+    input: PlanTripCapsuleInput,
+  ): Promise<NebiusResult<TripCapsuleResult>>;
 }
