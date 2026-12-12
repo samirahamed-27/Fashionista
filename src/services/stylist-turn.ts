@@ -1,4 +1,4 @@
-import type { NebiusTelemetry } from "../types/wardrobe.js";
+import type { NebiusTelemetry, PhotoMode } from "../types/wardrobe.js";
 import {
   StylistEnrichmentService,
   type StylistEnrichmentDeps,
@@ -8,12 +8,16 @@ export interface HandleStylistMessageInput {
   userHash: string;
   text: string;
   imageUrls?: string[];
+  imageBase64?: string;
+  mimeType?: string;
+  photoMode?: PhotoMode;
   defaultCity?: string;
 }
 
 export interface StylistTurnTelemetry {
   mode:
     | "ingest_photos"
+    | "outfit_compared"
     | "instant_swap"
     | "wear_lock"
     | "outfit_skipped"
@@ -51,6 +55,18 @@ export async function handleStylistMessage(
       telemetry: {
         mode: "ingest_photos",
         vision: enriched.telemetry.vision,
+      },
+    };
+  }
+
+  if (enriched.mode === "outfit_compared") {
+    return {
+      text: enriched.suggestedText,
+      mediaUrl: enriched.cardImageUrl,
+      telemetry: {
+        mode: "outfit_compared",
+        vision: enriched.telemetry.vision,
+        renderMs: enriched.telemetry.renderMs,
       },
     };
   }

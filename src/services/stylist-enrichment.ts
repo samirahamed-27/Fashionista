@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { toSelectedSnapshot } from "../ai/outfit-planner.js";
 import { ingestClosetPhoto } from "../pipeline/ingest-closet-photo.js";
 import {
@@ -8,7 +9,11 @@ import {
   type EmbeddingProvider,
   type MissingPiece,
   type NebiusTelemetry,
+  type OutfitCritic,
+  type OutfitCriticOutput,
+  type OutfitImprovement,
   type OutfitPlanner,
+  type PhotoMode,
   type ProClosetAudit,
   type SelectedOutfitItemSnapshot,
   type SwapOption,
@@ -30,6 +35,9 @@ export interface EnrichStylistInput {
   userHash: string;
   text: string;
   imageUrls?: string[];
+  imageBase64?: string;
+  mimeType?: string;
+  photoMode?: PhotoMode;
   defaultCity?: string;
   externalContext?: BreezeExternalContext | null;
 }
@@ -45,6 +53,19 @@ export type StylistEnrichmentResult =
   | {
       mode: "closet_ingested";
       taggedItems: ClosetItemRecord[];
+      suggestedText: string;
+      telemetry: EnrichmentTelemetry;
+    }
+  | {
+      mode: "outfit_compared";
+      score: number;
+      whatWorks: string;
+      detectedOutfit: OutfitCriticOutput["detectedOutfit"];
+      improvements: OutfitImprovement[];
+      improvedItems: SelectedOutfitItemSnapshot[];
+      missingPiece: MissingPiece | null;
+      weatherContext: WeatherContext;
+      cardImageUrl?: string;
       suggestedText: string;
       telemetry: EnrichmentTelemetry;
     }
@@ -111,8 +132,42 @@ export interface StylistEnrichmentDeps {
   closetRepository: ClosetRepository;
   outfitPlanner: OutfitPlanner;
   outfitCardComposer: OutfitCardComposer;
+  outfitCritic?: OutfitCritic;
   breezeClient?: BreezeContextProvider;
   fetchImpl?: typeof fetch;
+}
+
+function shouldComparePhoto(photoMode: PhotoMode | undefined, text: string): boolean {
+  if (photoMode === "compare") return true;
+  if (photoMode === "ingest") return false;
+  return /\b(compare|rate|improve|outfit check|how does this look|how do i look|critique|upgrade|feedback|review)\b/i.test(
+    text,
+  );
+}
+
+function stripDataUriPrefix(base64: string): string {
+  const idx = base64.indexOf(",");
+  if (base64.startsWith("data:") && idx !== -1) {
+    return base64.slice(idx + 1);
+  }
+  return base64;
+}
+
+function formatComparisonText(params: {
+  score: number;
+  whatWorks: string;
+  improvements: OutfitImprovement[];
+  missingPiece: MissingPiece | null;
+}): string {
+  const lines = [
+    `Outfit Score: ${params.score}/10 — ${params.whatWorks}`,
+    ...params.improvements.map(
+      (imp) => `• ${imp.slot}: swap ${imp.currentPiece} → ${imp.suggestionText}`,
+    ),
+  ];
+  const gapLine = formatMissingPieceLine(params.missingPiece);
+  if (gapLine) lines.push(gapLine);
+  return lines.join("\n");
 }
 
 function formatIngestSummary(items: ClosetItemRecord[]): string {
@@ -203,16 +258,78 @@ export class StylistEnrichmentService {
     const userHash = UserHashSchema.parse(input.userHash);
     const trimmed = String(input.text || "").trim();
     const imageUrls = (input.imageUrls ?? []).filter((u) => Boolean(u && u.trim()));
+    const rawBase64 = input.imageBase64?.trim()
+      ? stripDataUriPrefix(input.imageBase64.trim())
+      : "";
+    const imageBuffer = rawBase64 ? Buffer.from(rawBase64, "base64") : undefined;
+    const hasPhoto = Boolean(imageBuffer || imageUrls.length > 0);
 
-    // 1. Photo ingestion (parallel across multiple attachments)
-    if (imageUrls.length > 0) {
+    // 1. Photo handling: either Compare & Improve (OutfitCritic) or Ingest to Closet
+    if (hasPhoto) {
+      if (shouldComparePhoto(input.photoMode, trimmed) && this.deps.outfitCritic) {
+        const critic = await this.deps.outfitCritic.compareAndImprove({
+          userHash,
+          imageBuffer,
+          imageUrl: imageUrls[0],
+          mimeType: input.mimeType,
+          occasionText: trimmed,
+          defaultCity: input.defaultCity,
+        });
+
+        let cardImageUrl: string | undefined;
+        let renderMs: number | undefined;
+        if (critic.data.improvedItems.length > 0) {
+          const card = await this.deps.outfitCardComposer.composeOutfitCard({
+            userHash,
+            outfitLogId: `compare-${crypto.randomUUID()}`,
+            occasionText: trimmed ? `Upgrade · ${trimmed}` : "Upgraded Outfit Edit",
+            weatherContext: critic.data.weatherContext,
+            selectedItems: critic.data.improvedItems,
+            swapOptions: [],
+          });
+          cardImageUrl = card.cardImageUrl;
+          renderMs = card.renderMs;
+        }
+
+        return {
+          mode: "outfit_compared",
+          score: critic.data.score,
+          whatWorks: critic.data.whatWorks,
+          detectedOutfit: critic.data.detectedOutfit,
+          improvements: critic.data.improvements,
+          improvedItems: critic.data.improvedItems,
+          missingPiece: critic.data.missingPiece,
+          weatherContext: critic.data.weatherContext,
+          cardImageUrl,
+          suggestedText: formatComparisonText({
+            score: critic.data.score,
+            whatWorks: critic.data.whatWorks,
+            improvements: critic.data.improvements,
+            missingPiece: critic.data.missingPiece,
+          }),
+          telemetry: {
+            vision: [critic.telemetry],
+            renderMs,
+          },
+        };
+      }
+
+      const ingestInputs = [
+        ...(imageBuffer
+          ? [{ imageBuffer, mimeType: input.mimeType || "image/jpeg" }]
+          : []),
+        ...imageUrls.map((imageUrl) => ({
+          imageUrl,
+          fetchImpl: this.deps.fetchImpl,
+        })),
+      ];
+
       const results = await Promise.all(
-        imageUrls.map((imageUrl) =>
+        ingestInputs.map((item) =>
           ingestClosetPhoto(
             {
               userHash,
-              imageUrl,
-              fetchImpl: this.deps.fetchImpl,
+              ...item,
             },
             {
               visionTagger: this.deps.visionTagger,

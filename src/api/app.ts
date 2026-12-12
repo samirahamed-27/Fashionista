@@ -11,14 +11,35 @@ import { StylistEnrichmentService } from "../services/stylist-enrichment.js";
 import { handleStylistMessage } from "../services/stylist-turn.js";
 import {
   HERO_CATEGORIES,
+  PHOTO_MODES,
   UserHashSchema,
   type ClosetRepository,
   type CutoutProcessor,
   type EmbeddingProvider,
+  type OutfitCritic,
   type OutfitPlanner,
   type VisionTagger,
 } from "../types/wardrobe.js";
 import { renderWardrobeCompanionHtml } from "./companion-ui.js";
+
+// Max ~5MB decoded image (roughly 7M base64 chars) to guard JSON payloads
+export const MAX_IMAGE_BASE64_LENGTH = 7_000_000;
+const ALLOWED_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+function isValidImageBase64(value: string): boolean {
+  const cleaned = value.startsWith("data:")
+    ? value.slice(value.indexOf(",") + 1)
+    : value;
+  return (
+    cleaned.length > 0 &&
+    cleaned.length <= MAX_IMAGE_BASE64_LENGTH &&
+    /^[A-Za-z0-9+/=\r\n]+$/.test(cleaned)
+  );
+}
 
 const IngestBodySchema = z
   .object({
@@ -63,12 +84,23 @@ const RecommendBodySchema = z
     message: "Provide either senderId or userHash",
   });
 
-const StylistTurnBodySchema = z
+export const StylistTurnBodySchema = z
   .object({
     senderId: z.string().min(1).optional(),
     userHash: UserHashSchema.optional(),
     text: z.string().default(""),
     imageUrls: z.array(z.string().url()).optional(),
+    imageBase64: z
+      .string()
+      .min(1)
+      .max(MAX_IMAGE_BASE64_LENGTH, "imageBase64 exceeds 5MB limit")
+      .refine(isValidImageBase64, "Invalid or oversized base64 image")
+      .optional(),
+    mimeType: z
+      .string()
+      .refine((m) => ALLOWED_MIME_TYPES.has(m), "Unsupported image mimeType")
+      .optional(),
+    photoMode: z.enum(PHOTO_MODES).default("auto"),
     defaultCity: z.string().trim().min(1).optional(),
     externalContext: z.record(z.string(), z.unknown()).optional(),
   })
@@ -76,11 +108,22 @@ const StylistTurnBodySchema = z
     message: "Provide either senderId or userHash",
   });
 
-const BrainBodySchema = z.object({
+export const BrainBodySchema = z.object({
   chatId: z.string().min(1).default("web_default"),
   userHash: UserHashSchema.optional(),
   text: z.string().default(""),
   imageUrls: z.array(z.string().url()).optional(),
+  imageBase64: z
+    .string()
+    .min(1)
+    .max(MAX_IMAGE_BASE64_LENGTH, "imageBase64 exceeds 5MB limit")
+    .refine(isValidImageBase64, "Invalid or oversized base64 image")
+    .optional(),
+  mimeType: z
+    .string()
+    .refine((m) => ALLOWED_MIME_TYPES.has(m), "Unsupported image mimeType")
+    .optional(),
+  photoMode: z.enum(PHOTO_MODES).default("auto"),
   defaultCity: z.string().trim().min(1).optional(),
 });
 
@@ -100,6 +143,7 @@ export interface WardrobeAppDeps {
   closetRepository: ClosetRepository;
   outfitPlanner: OutfitPlanner;
   outfitCardComposer?: OutfitCardComposer;
+  outfitCritic?: OutfitCritic;
   breezeClient?: BreezeContextProvider;
   stripeService?: StripePassService;
   localCutoutsDir?: string;
@@ -252,6 +296,7 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
       closetRepository: deps.closetRepository,
       outfitPlanner: deps.outfitPlanner,
       outfitCardComposer: cardComposer,
+      outfitCritic: deps.outfitCritic,
       breezeClient: deps.breezeClient,
     });
 
@@ -262,13 +307,25 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
         return c.json({ ok: false, error: parsed.error.flatten() }, 400);
       }
 
-      const { chatId, userHash, text, imageUrls, defaultCity } = parsed.data;
+      const {
+        chatId,
+        userHash,
+        text,
+        imageUrls,
+        imageBase64,
+        mimeType,
+        photoMode,
+        defaultCity,
+      } = parsed.data;
       const resolvedHash = userHash ?? hashUserId(chatId);
 
       const enrichment = await enrichmentService.enrichTurn({
         userHash: resolvedHash,
         text,
         imageUrls,
+        imageBase64,
+        mimeType,
+        photoMode,
         defaultCity,
       });
 
@@ -295,6 +352,9 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
         userHash,
         text,
         imageUrls,
+        imageBase64,
+        mimeType,
+        photoMode,
         defaultCity,
         externalContext,
       } = parsed.data;
@@ -304,6 +364,9 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
         userHash: resolvedHash,
         text,
         imageUrls,
+        imageBase64,
+        mimeType,
+        photoMode,
         defaultCity,
         externalContext: externalContext ?? undefined,
       });
@@ -318,7 +381,16 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
         return c.json({ ok: false, error: parsed.error.flatten() }, 400);
       }
 
-      const { senderId, userHash, text, imageUrls, defaultCity } = parsed.data;
+      const {
+        senderId,
+        userHash,
+        text,
+        imageUrls,
+        imageBase64,
+        mimeType,
+        photoMode,
+        defaultCity,
+      } = parsed.data;
       const resolvedHash = userHash ?? hashUserId(senderId!);
 
       const outcome = await handleStylistMessage(
@@ -326,6 +398,9 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
           userHash: resolvedHash,
           text,
           imageUrls,
+          imageBase64,
+          mimeType,
+          photoMode,
           defaultCity,
         },
         {
@@ -335,6 +410,7 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
           closetRepository: deps.closetRepository,
           outfitPlanner: deps.outfitPlanner,
           outfitCardComposer: cardComposer,
+          outfitCritic: deps.outfitCritic,
           breezeClient: deps.breezeClient,
         },
       );

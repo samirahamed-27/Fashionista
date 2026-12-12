@@ -26,9 +26,18 @@ export function renderWardrobeCompanionHtml(params: {
     .card h2 { margin: 0 0 10px; font-size: 18px; }
     .samples { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     .chip { background: #232732; color: var(--text); border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
-    form { display: flex; gap: 8px; }
-    input[type="text"] { flex: 1; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border); background: #0f1115; color: var(--text); font-size: 15px; }
-    button.send { background: var(--green); color: #052e16; font-weight: 700; border: none; border-radius: 10px; padding: 11px 18px; cursor: pointer; font-size: 15px; }
+    .photo-bar { display: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; padding: 8px 10px; border-radius: 10px; background: #111318; border: 1px solid var(--border); }
+    .photo-chip { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
+    .photo-chip img { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); }
+    .photo-remove { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; width: 22px; height: 22px; cursor: pointer; font-size: 12px; line-height: 1; }
+    .mode-pills { display: inline-flex; gap: 6px; }
+    .mode-pill { background: #232732; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; font-weight: 600; }
+    .mode-pill.active { background: #1e3a8a; color: #dbeafe; border-color: #3b82f6; }
+    form#demo-form { display: flex; gap: 8px; align-items: center; padding: 2px; border-radius: 12px; transition: background 0.15s ease; }
+    form#demo-form.drag-over { background: rgba(59, 130, 246, 0.12); outline: 1px dashed var(--accent); }
+    button.attach-btn { flex-shrink: 0; background: #232732; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; cursor: pointer; font-size: 16px; line-height: 1; }
+    input[type="text"] { flex: 1; min-width: 0; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border); background: #0f1115; color: var(--text); font-size: 15px; }
+    button.send { flex-shrink: 0; background: var(--green); color: #052e16; font-weight: 700; border: none; border-radius: 10px; padding: 11px 18px; cursor: pointer; font-size: 15px; }
     button.tip-btn { background: transparent; color: #fde68a; border: 1px solid #854d0e; border-radius: 10px; padding: 9px 14px; cursor: pointer; font-size: 13px; font-weight: 600; }
     .reply-box { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: #111318; border: 1px solid var(--border); white-space: pre-wrap; font-size: 14px; min-height: 48px; }
     .telemetry-pill { display: none; margin-top: 10px; padding: 6px 10px; border-radius: 999px; background: #111827; border: 1px solid #1f2937; color: #93c5fd; font-size: 12px; }
@@ -63,11 +72,24 @@ export function renderWardrobeCompanionHtml(params: {
         <button class="chip" type="button" onclick="sendSample('wearing this')">wearing this</button>
         <button class="chip" type="button" onclick="sendSample('skip')">skip</button>
       </div>
+      <div id="photo-bar" class="photo-bar">
+        <div class="photo-chip">
+          <img id="photo-thumb" alt="Selected upload preview" />
+          <span id="photo-name">photo.jpg</span>
+          <button id="photo-remove" class="photo-remove" type="button" title="Remove photo" onclick="clearSelectedPhoto()">×</button>
+        </div>
+        <div class="mode-pills">
+          <button id="mode-compare" class="mode-pill active" type="button" onclick="setPhotoMode('compare')">Compare &amp; Improve</button>
+          <button id="mode-ingest" class="mode-pill" type="button" onclick="setPhotoMode('ingest')">Save to Closet</button>
+        </div>
+      </div>
       <form id="demo-form">
-        <input id="msg-input" type="text" value="3-day work trip to London" placeholder="Ask for an outfit or trip capsule..." />
+        <input id="photo-input" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+        <button id="photo-btn" class="attach-btn" type="button" title="Attach outfit or garment photo (or drop/paste)">📷</button>
+        <input id="msg-input" type="text" value="3-day work trip to London" placeholder="Ask for an outfit, paste/drop a photo, or check your look..." />
         <button class="send" type="submit">Send</button>
       </form>
-      <div id="reply-box" class="reply-box">Tap a sample or type an occasion / trip above.</div>
+      <div id="reply-box" class="reply-box">Tap a sample, drop/attach a photo, or type an occasion above.</div>
       <div id="telemetry-pill" class="telemetry-pill"></div>
       <img id="card-preview" class="card-img" alt="Outfit flat-lay preview" />
     </div>
@@ -100,11 +122,69 @@ export function renderWardrobeCompanionHtml(params: {
     const sessionId = localStorage.getItem("fashionista_session") || ("web_" + Math.random().toString(36).slice(2, 10));
     localStorage.setItem("fashionista_session", sessionId);
 
+    let pendingPhoto = null;
+    let selectedPhotoMode = "compare";
+
+    function setPhotoMode(mode) {
+      selectedPhotoMode = mode === "ingest" ? "ingest" : "compare";
+      document.getElementById("mode-compare").classList.toggle("active", selectedPhotoMode === "compare");
+      document.getElementById("mode-ingest").classList.toggle("active", selectedPhotoMode === "ingest");
+    }
+
+    function clearSelectedPhoto() {
+      pendingPhoto = null;
+      document.getElementById("photo-input").value = "";
+      document.getElementById("photo-bar").style.display = "none";
+      document.getElementById("photo-thumb").removeAttribute("src");
+    }
+
+    function compressImageFile(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("Failed to read image"));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error("Invalid image file"));
+          img.onload = () => {
+            const maxW = 1024;
+            const scale = img.width > maxW ? maxW / img.width : 1;
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+            const base64 = dataUrl.split(",")[1] || "";
+            resolve({
+              base64,
+              mimeType: "image/jpeg",
+              previewUrl: dataUrl,
+              name: file.name || "outfit.jpg"
+            });
+          };
+          img.src = String(reader.result || "");
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function handleSelectedFile(file) {
+      if (!file || !/^image\/(jpeg|png|webp)$/.test(file.type)) return;
+      const compressed = await compressImageFile(file);
+      pendingPhoto = compressed;
+      document.getElementById("photo-thumb").src = compressed.previewUrl;
+      document.getElementById("photo-name").textContent = compressed.name;
+      document.getElementById("photo-bar").style.display = "flex";
+    }
+
     function formatTelemetry(mode, t) {
       if (!t) return "";
       const parts = ["Mode: " + mode];
       if (t.llm && t.llm.model) {
         parts.push("LLM: " + t.llm.model + " (" + t.llm.latencyMs + "ms" + (t.llm.tokensPerSec ? ", " + t.llm.tokensPerSec + " tok/s" : "") + ")");
+      }
+      if (t.vision && t.vision.length && t.vision[0].model) {
+        parts.push("Vision: " + t.vision[0].model + " (" + t.vision[0].latencyMs + "ms)");
       }
       if (t.embed && t.embed.latencyMs) {
         parts.push("Embed: " + t.embed.latencyMs + "ms");
@@ -119,17 +199,37 @@ export function renderWardrobeCompanionHtml(params: {
       const box = document.getElementById("reply-box");
       const img = document.getElementById("card-preview");
       const pill = document.getElementById("telemetry-pill");
-      box.textContent = "Styling...";
+      box.textContent = pendingPhoto ? "Analyzing outfit photo..." : "Styling...";
       img.style.display = "none";
       pill.style.display = "none";
+
+      const payload = { chatId: sessionId, text: text || "" };
+      if (pendingPhoto) {
+        payload.imageBase64 = pendingPhoto.base64;
+        payload.mimeType = pendingPhoto.mimeType;
+        payload.photoMode = selectedPhotoMode;
+      }
 
       const res = await fetch("/api/brain", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chatId: sessionId, text })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
-      box.textContent = data.reply || data.error || "No reply";
+      clearSelectedPhoto();
+
+      if (data.mode === "outfit_compared") {
+        const lines = [
+          "Outfit Score: " + data.score + "/10 — " + data.whatWorks,
+          ...(data.improvements || []).map(i => "• " + i.slot + ": swap " + i.currentPiece + " → " + i.suggestionText)
+        ];
+        if (data.missingPiece && data.missingPiece.itemName) {
+          lines.push("Gap tip: " + data.missingPiece.itemName + " — " + data.missingPiece.styleMatchTip);
+        }
+        box.textContent = lines.join("\\n");
+      } else {
+        box.textContent = data.reply || data.error || "No reply";
+      }
 
       const tSummary = formatTelemetry(data.mode || "turn", data.telemetry);
       if (tSummary) {
@@ -201,10 +301,38 @@ export function renderWardrobeCompanionHtml(params: {
       }
     }
 
-    document.getElementById("demo-form").addEventListener("submit", (e) => {
+    const demoForm = document.getElementById("demo-form");
+    const photoInput = document.getElementById("photo-input");
+    document.getElementById("photo-btn").addEventListener("click", () => photoInput.click());
+    photoInput.addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) handleSelectedFile(file);
+    });
+    demoForm.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      demoForm.classList.add("drag-over");
+    });
+    demoForm.addEventListener("dragleave", () => demoForm.classList.remove("drag-over"));
+    demoForm.addEventListener("drop", (e) => {
+      e.preventDefault();
+      demoForm.classList.remove("drag-over");
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleSelectedFile(file);
+    });
+    demoForm.addEventListener("paste", (e) => {
+      const items = (e.clipboardData && e.clipboardData.items) || [];
+      for (const item of items) {
+        if (item.type && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) handleSelectedFile(file);
+          break;
+        }
+      }
+    });
+    demoForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const text = document.getElementById("msg-input").value.trim();
-      if (text) sendMessage(text);
+      if (text || pendingPhoto) sendMessage(text);
     });
 
     refreshTurns();

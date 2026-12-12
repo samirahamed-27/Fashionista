@@ -7,12 +7,17 @@ import { afterEach, describe, it } from "node:test";
 import sharp from "sharp";
 import { NebiusEmbeddingProvider } from "../src/ai/embedding-provider.js";
 import type { OpenAICompatibleClient } from "../src/ai/nebius-client.js";
+import { NebiusOutfitCritic } from "../src/ai/outfit-critic.js";
 import { NebiusOutfitPlanner } from "../src/ai/outfit-planner.js";
 import {
   NebiusVisionTagger,
   buildCanonicalSearchText,
 } from "../src/ai/vision-tagger.js";
-import { createWardrobeApp } from "../src/api/app.js";
+import {
+  BrainBodySchema,
+  MAX_IMAGE_BASE64_LENGTH,
+  createWardrobeApp,
+} from "../src/api/app.js";
 import { hashUserId, loadNebiusConfig, redactPii } from "../src/config/env.js";
 import { buildCandidateItemsQuery } from "../src/db/closet-repository.js";
 import {
@@ -1909,12 +1914,315 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     assert.equal(bottomItem.wearCount, 1);
     assert.equal(bottomItem.inCooldown, false);
 
-    // 3. Companion UI renders telemetry pill and My Private Closet grid
+    // 3. Companion UI renders telemetry pill, My Private Closet grid, and #photo-input inside #demo-form
     const homeRes = await app.request("/");
     assert.equal(homeRes.status, 200);
     const html = await homeRes.text();
     assert.match(html, /id="telemetry-pill"/);
     assert.match(html, /id="closet-grid"/);
     assert.match(html, /My Private Closet/);
+    assert.match(html, /<form id="demo-form">[\s\S]*id="photo-input"[\s\S]*<\/form>/);
+  });
+
+  it("validates BrainBodySchema imageBase64/photoMode, routes OutfitCritic compare vs ingest, and guards oversized payloads", async () => {
+    const validBase64 = BrainBodySchema.parse({
+      chatId: "web_123",
+      text: "how does this look?",
+      imageBase64: Buffer.from("hello").toString("base64"),
+      mimeType: "image/jpeg",
+      photoMode: "compare",
+    });
+    assert.equal(validBase64.photoMode, "compare");
+
+    const validUrls = BrainBodySchema.parse({
+      chatId: "web_123",
+      imageUrls: ["https://example.com/photo.jpg"],
+    });
+    assert.equal(validUrls.photoMode, "auto");
+
+    assert.equal(
+      BrainBodySchema.safeParse({
+        chatId: "web_123",
+        imageBase64: "A".repeat(MAX_IMAGE_BASE64_LENGTH + 10),
+        mimeType: "image/jpeg",
+      }).success,
+      false,
+    );
+
+    assert.equal(
+      BrainBodySchema.safeParse({
+        chatId: "web_123",
+        imageBase64: "abcd",
+        mimeType: "application/pdf",
+      }).success,
+      false,
+    );
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "fashionista-critic-"));
+    tempDirs.push(tmpDir);
+    const storage = new LocalStorageProvider({
+      baseDir: tmpDir,
+      publicBaseUrl: "http://localhost:3000/cutouts",
+    });
+    const repo = new InMemoryClosetRepository();
+    const userHash = hashUserId("critic@example.com", "critic-secret");
+    const vec = makeDeterministicVector(11, 1536);
+
+    const blazerUrl = await storage.uploadCutout(
+      await createTransparentGarmentPng("#1e3a8a"),
+      `${userHash}/blazer.png`,
+    );
+    const loafersUrl = await storage.uploadCutout(
+      await createTransparentGarmentPng("#78350f"),
+      `${userHash}/loafers.png`,
+    );
+
+    const saved = await repo.insertItemsTransactionally([
+      {
+        userHash,
+        sourceImageUrl: blazerUrl,
+        cutoutImageUrl: blazerUrl,
+        category: "outerwear",
+        formality: 4,
+        weatherTags: ["mild", "cold"],
+        metadata: {
+          sub_type: "navy tailored blazer",
+          colors: ["navy"],
+          pattern: "solid",
+          fabric: "wool",
+          style_tags: ["smart-casual"],
+          bbox: [0.1, 0.1, 0.6, 0.9],
+        },
+        searchText: "outerwear: navy tailored blazer",
+        embedding: vec,
+      },
+      {
+        userHash,
+        sourceImageUrl: loafersUrl,
+        cutoutImageUrl: loafersUrl,
+        category: "shoes",
+        formality: 4,
+        weatherTags: ["mild"],
+        metadata: {
+          sub_type: "brown suede loafers",
+          colors: ["brown"],
+          pattern: "solid",
+          fabric: "suede",
+          style_tags: ["smart-casual"],
+          bbox: [0.7, 0.2, 0.95, 0.8],
+        },
+        searchText: "shoes: brown suede loafers",
+        embedding: vec,
+      },
+    ]);
+
+    let visionTaggerCalls = 0;
+    let criticCalls = 0;
+
+    const mockOpenAI = {
+      chat: {
+        completions: {
+          create: async (params: {
+            model: string;
+            response_format?: { json_schema?: { name?: string } };
+          }) => {
+            const schemaName = params.response_format?.json_schema?.name;
+            if (schemaName === "outfit_critic_comparison") {
+              criticCalls += 1;
+              return {
+                model: "mock-vision-critic",
+                usage: { completion_tokens: 120 },
+                choices: [
+                  {
+                    message: {
+                      content: JSON.stringify({
+                        detectedOutfit: {
+                          summary: "White tee, blue jeans, and beat-up running sneakers",
+                          pieces: ["white tee", "blue jeans", "running sneakers"],
+                          formality: 2,
+                        },
+                        score: 6,
+                        whatWorks: "Clean tee and denim proportions sit nicely.",
+                        improvements: [
+                          {
+                            slot: "shoes",
+                            currentPiece: "running sneakers",
+                            suggestedItemId: saved[1]!.id,
+                            suggestionText: "brown suede loafers from your closet",
+                          },
+                          {
+                            slot: "outerwear",
+                            currentPiece: "no layer",
+                            suggestedItemId: "99999999-9999-4999-8999-999999999999", // hallucinated UUID gets stripped
+                            suggestionText: "navy tailored blazer",
+                          },
+                        ],
+                        improvedOutfitIds: [saved[0]!.id, saved[1]!.id],
+                        missingPiece: {
+                          itemName: "woven brown leather belt",
+                          reason: "Ties the suede loafers to the waist cleanly.",
+                          styleMatchTip: "Match belt leather tone to your loafers.",
+                        },
+                      }),
+                    },
+                  },
+                ],
+              };
+            }
+
+            visionTaggerCalls += 1;
+            return {
+              model: "mock-vision-ingest",
+              usage: { completion_tokens: 90 },
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      items: [
+                        {
+                          category: "top",
+                          sub_type: "cream linen shirt",
+                          colors: ["cream"],
+                          pattern: "solid",
+                          fabric: "linen",
+                          formality: 3,
+                          weather_tags: ["warm", "mild"],
+                          style_tags: ["casual"],
+                          bbox: [0.1, 0.1, 0.6, 0.8],
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            };
+          },
+        },
+      },
+      embeddings: {
+        create: async () => ({
+          model: "Qwen/Qwen3-Embedding-8B",
+          usage: { total_tokens: 10 },
+          data: [{ embedding: vec }],
+        }),
+      },
+    } as unknown as OpenAICompatibleClient;
+
+    const embedder = new NebiusEmbeddingProvider({
+      client: mockOpenAI,
+      model: "Qwen/Qwen3-Embedding-8B",
+      dimensions: 1536,
+    });
+
+    const outfitCritic = new NebiusOutfitCritic({
+      client: mockOpenAI,
+      model: "mock-vision-critic",
+      closetRepository: repo,
+      weatherProvider: {
+        getWeatherContext: async (city) => ({
+          city,
+          tempC: 19,
+          feelsLikeC: 19,
+          precipProb: 0,
+          conditionLabel: "Clear",
+          weatherTag: "mild",
+        }),
+      },
+    });
+
+    const app = createWardrobeApp({
+      visionTagger: new NebiusVisionTagger({
+        client: mockOpenAI,
+        model: "mock-vision-ingest",
+      }),
+      cutoutProcessor: new SharpCutoutProcessor({ storage }),
+      embeddingProvider: embedder,
+      closetRepository: repo,
+      outfitPlanner: new NebiusOutfitPlanner({
+        client: mockOpenAI,
+        model: "mock-stylist",
+        embeddingProvider: embedder,
+        closetRepository: repo,
+      }),
+      outfitCardComposer: new SharpOutfitCardComposer({
+        storage,
+        localCutoutsDir: tmpDir,
+        localPublicBaseUrl: "http://localhost:3000/cutouts",
+      }),
+      outfitCritic,
+      localCutoutsDir: tmpDir,
+    });
+
+    const png = await createSyntheticOutfitPng();
+    const imgBase64 = png.toString("base64");
+
+    // 1. Auto mode with compare text routes to OutfitCritic + renders upgrade card
+    const compareRes = await app.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userHash,
+        text: "how does this look for dinner in San Francisco?",
+        imageBase64: imgBase64,
+        mimeType: "image/png",
+        photoMode: "auto",
+      }),
+    });
+    assert.equal(compareRes.status, 200);
+    const compareBody = (await compareRes.json()) as {
+      ok: boolean;
+      mode: string;
+      score: number;
+      whatWorks: string;
+      improvements: Array<{ suggestedItemId: string | null }>;
+      improvedItems: Array<{ id: string }>;
+      cardImageUrl?: string;
+      telemetry: { vision?: Array<{ model: string }> };
+    };
+    assert.equal(compareBody.ok, true);
+    assert.equal(compareBody.mode, "outfit_compared");
+    assert.equal(compareBody.score, 6);
+    assert.equal(compareBody.improvements[0]?.suggestedItemId, saved[1]!.id);
+    assert.equal(compareBody.improvements[1]?.suggestedItemId, null);
+    assert.equal(compareBody.improvedItems.length, 2);
+    assert.ok(compareBody.cardImageUrl?.endsWith(".png"));
+    assert.equal(compareBody.telemetry.vision?.[0]?.model, "mock-vision-critic");
+    assert.equal(criticCalls, 1);
+    assert.equal(visionTaggerCalls, 0);
+
+    // 2. Explicit ingest mode routes to VisionTagger + ClosetRepository
+    const ingestRes = await app.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userHash,
+        text: "save this shirt",
+        imageBase64: imgBase64,
+        mimeType: "image/png",
+        photoMode: "ingest",
+      }),
+    });
+    assert.equal(ingestRes.status, 200);
+    const ingestBody = (await ingestRes.json()) as {
+      mode: string;
+      taggedItems: Array<{ category: string }>;
+    };
+    assert.equal(ingestBody.mode, "closet_ingested");
+    assert.equal(ingestBody.taggedItems.length, 1);
+    assert.equal(visionTaggerCalls, 1);
+    assert.equal(repo.items.length, 3);
+
+    // 3. Oversized payload rejected cleanly with HTTP 400
+    const badRes = await app.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userHash,
+        text: "rate",
+        imageBase64: "A".repeat(MAX_IMAGE_BASE64_LENGTH + 1),
+        mimeType: "image/jpeg",
+      }),
+    });
+    assert.equal(badRes.status, 400);
   });
 });

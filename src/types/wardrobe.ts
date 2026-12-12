@@ -20,6 +20,9 @@ export type SwapSlot = (typeof SWAP_SLOTS)[number];
 export const WEATHER_TAGS = ["hot", "warm", "mild", "cold", "rain"] as const;
 export type WeatherTag = (typeof WEATHER_TAGS)[number];
 
+export const PHOTO_MODES = ["auto", "ingest", "compare"] as const;
+export type PhotoMode = (typeof PHOTO_MODES)[number];
+
 export const UserHashSchema = z
   .string()
   .regex(/^u_[0-9a-f]{24}$/, "user_hash must match u_<24-char-hex>");
@@ -428,4 +431,54 @@ export interface OutfitPlanner {
   planTripCapsule?(
     input: PlanTripCapsuleInput,
   ): Promise<NebiusResult<TripCapsuleResult>>;
+}
+
+export const OutfitImprovementSchema = z.object({
+  slot: z.enum(GARMENT_CATEGORIES),
+  currentPiece: z.string().trim().min(1),
+  suggestedItemId: z.string().uuid().nullable(),
+  suggestionText: z.string().trim().min(1),
+});
+
+export type OutfitImprovement = z.infer<typeof OutfitImprovementSchema>;
+
+export const OutfitCriticOutputSchema = z.object({
+  detectedOutfit: z.object({
+    summary: z.string().trim().min(1),
+    pieces: z.array(z.string().trim().min(1)).min(1),
+    formality: z.number().int().min(1).max(5),
+  }),
+  score: z.number().int().min(1).max(10),
+  whatWorks: z.string().trim().min(1),
+  improvements: z.array(OutfitImprovementSchema).min(1).max(2),
+  improvedOutfitIds: z.array(z.string().uuid()).max(6),
+  missingPiece: MissingPieceSchema.nullable().optional(),
+});
+
+export type OutfitCriticOutput = z.infer<typeof OutfitCriticOutputSchema>;
+
+export interface CompareOutfitInput {
+  userHash: string;
+  imageBuffer?: Buffer;
+  imageUrl?: string;
+  mimeType?: string;
+  occasionText?: string;
+  defaultCity?: string;
+}
+
+export interface CompareOutfitResult {
+  detectedOutfit: OutfitCriticOutput["detectedOutfit"];
+  score: number;
+  whatWorks: string;
+  improvements: OutfitImprovement[];
+  improvedItems: SelectedOutfitItemSnapshot[];
+  improvedOutfitIds: string[];
+  missingPiece: MissingPiece | null;
+  weatherContext: WeatherContext;
+}
+
+export interface OutfitCritic {
+  compareAndImprove(
+    input: CompareOutfitInput,
+  ): Promise<NebiusResult<CompareOutfitResult>>;
 }

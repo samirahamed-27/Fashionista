@@ -1,5 +1,6 @@
 import { serve } from "@hono/node-server";
 import { NebiusEmbeddingProvider } from "../ai/embedding-provider.js";
+import { NebiusOutfitCritic } from "../ai/outfit-critic.js";
 import { NebiusOutfitPlanner } from "../ai/outfit-planner.js";
 import { NebiusVisionTagger } from "../ai/vision-tagger.js";
 import { loadStorageConfig } from "../config/env.js";
@@ -29,6 +30,10 @@ const outfitPlanner = new NebiusOutfitPlanner({
   closetRepository,
   weatherProvider,
 });
+const outfitCritic = new NebiusOutfitCritic({
+  closetRepository,
+  weatherProvider,
+});
 const outfitCardComposer = new SharpOutfitCardComposer({
   storage,
   localCutoutsDir: storageConfig.provider === "local" ? storageConfig.localDir : undefined,
@@ -43,6 +48,7 @@ const app = createWardrobeApp({
   closetRepository,
   outfitPlanner,
   outfitCardComposer,
+  outfitCritic,
   breezeClient,
   stripeService,
   localCutoutsDir: storageConfig.provider === "local" ? storageConfig.localDir : undefined,
