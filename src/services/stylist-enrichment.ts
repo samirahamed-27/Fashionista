@@ -192,40 +192,33 @@ export class StylistEnrichmentService {
     this.breezeClient = deps.breezeClient ?? new BreezeContextClient();
   }
 
-  private async maybeBuildProAudit(userHash: string): Promise<ProClosetAudit | undefined> {
-    const hasPass = await this.deps.closetRepository.hasProPass(userHash);
-    if (!hasPass) return undefined;
-    const allItems = await this.deps.closetRepository.getAllUserItems(userHash);
-    return buildProClosetAudit(allItems);
-  }
-
   async enrichTurn(input: EnrichStylistInput): Promise<StylistEnrichmentResult> {
     const userHash = UserHashSchema.parse(input.userHash);
     const trimmed = String(input.text || "").trim();
     const imageUrls = (input.imageUrls ?? []).filter((u) => Boolean(u && u.trim()));
 
-    // 1. Photo ingestion
+    // 1. Photo ingestion (parallel across multiple attachments)
     if (imageUrls.length > 0) {
-      const taggedItems: ClosetItemRecord[] = [];
-      const visionTelemetries: NebiusTelemetry[] = [];
+      const results = await Promise.all(
+        imageUrls.map((imageUrl) =>
+          ingestClosetPhoto(
+            {
+              userHash,
+              imageUrl,
+              fetchImpl: this.deps.fetchImpl,
+            },
+            {
+              visionTagger: this.deps.visionTagger,
+              cutoutProcessor: this.deps.cutoutProcessor,
+              embeddingProvider: this.deps.embeddingProvider,
+              closetRepository: this.deps.closetRepository,
+            },
+          ),
+        ),
+      );
 
-      for (const imageUrl of imageUrls) {
-        const result = await ingestClosetPhoto(
-          {
-            userHash,
-            imageUrl,
-            fetchImpl: this.deps.fetchImpl,
-          },
-          {
-            visionTagger: this.deps.visionTagger,
-            cutoutProcessor: this.deps.cutoutProcessor,
-            embeddingProvider: this.deps.embeddingProvider,
-            closetRepository: this.deps.closetRepository,
-          },
-        );
-        taggedItems.push(...result.items);
-        visionTelemetries.push(result.telemetry.vision);
-      }
+      const taggedItems = results.flatMap((r) => r.items);
+      const visionTelemetries = results.map((r) => r.telemetry.vision);
 
       return {
         mode: "closet_ingested",
@@ -363,14 +356,16 @@ export class StylistEnrichmentService {
       };
     }
 
-    // Fetch optional read-only breeze context
-    const fetchedExternalContext =
+    // Fetch optional read-only breeze context concurrently with Pro Pass check
+    const [fetchedExternalContext, hasPro] = await Promise.all([
       input.externalContext !== undefined
-        ? input.externalContext
-        : await this.breezeClient.fetchContext({
+        ? Promise.resolve(input.externalContext)
+        : this.breezeClient.fetchContext({
             userHash,
             text: trimmed,
-          });
+          }),
+      this.deps.closetRepository.hasProPass(userHash),
+    ]);
 
     const contextCity =
       typeof fetchedExternalContext?.preferredCity === "string"
@@ -393,27 +388,35 @@ export class StylistEnrichmentService {
       let cardImageUrl: string | undefined;
       let renderMs: number | undefined;
 
-      if (snapshots.length > 0 && this.deps.outfitCardComposer.composeTripCapsuleCard) {
-        const card = await this.deps.outfitCardComposer.composeTripCapsuleCard({
-          userHash,
-          capsuleId: trip.data.capsuleId,
-          city: trip.data.city,
-          days: trip.data.days,
-          occasionText: trip.data.occasionText,
-          forecast: trip.data.forecast,
-          capsuleItems: snapshots,
-          dailyOutfits: trip.data.dailyOutfits,
-        });
-        cardImageUrl = card.cardImageUrl;
-        renderMs = card.renderMs;
+      const [cardResult, proAudit] = await Promise.all([
+        snapshots.length > 0 && this.deps.outfitCardComposer.composeTripCapsuleCard
+          ? this.deps.outfitCardComposer.composeTripCapsuleCard({
+              userHash,
+              capsuleId: trip.data.capsuleId,
+              city: trip.data.city,
+              days: trip.data.days,
+              occasionText: trip.data.occasionText,
+              forecast: trip.data.forecast,
+              capsuleItems: snapshots,
+              dailyOutfits: trip.data.dailyOutfits,
+            })
+          : Promise.resolve(undefined),
+        hasPro
+          ? this.deps.closetRepository
+              .getAllUserItems(userHash)
+              .then(buildProClosetAudit)
+          : Promise.resolve(undefined),
+      ]);
+
+      if (cardResult) {
+        cardImageUrl = cardResult.cardImageUrl;
+        renderMs = cardResult.renderMs;
         await this.deps.closetRepository.updateTripCapsuleCardUrl(
           trip.data.capsuleId,
           userHash,
-          card.cardImageUrl,
+          cardResult.cardImageUrl,
         );
       }
-
-      const proAudit = await this.maybeBuildProAudit(userHash);
 
       return {
         mode: "trip_capsule",
@@ -457,9 +460,11 @@ export class StylistEnrichmentService {
     });
 
     const snapshots = rec.data.selectedItems.map(toSelectedSnapshot);
-    const proAudit = await this.maybeBuildProAudit(userHash);
 
     if (snapshots.length === 0) {
+      const proAudit = hasPro
+        ? buildProClosetAudit(await this.deps.closetRepository.getAllUserItems(userHash))
+        : undefined;
       return {
         mode: "outfit_recommendation",
         outfitLogId: rec.data.outfitLogId,
@@ -480,14 +485,21 @@ export class StylistEnrichmentService {
       };
     }
 
-    const card = await this.deps.outfitCardComposer.composeOutfitCard({
-      userHash,
-      outfitLogId: rec.data.outfitLogId,
-      occasionText: rec.data.occasionText,
-      weatherContext: rec.data.weatherContext,
-      selectedItems: snapshots,
-      swapOptions: rec.data.selection.swapOptions,
-    });
+    const [card, proAudit] = await Promise.all([
+      this.deps.outfitCardComposer.composeOutfitCard({
+        userHash,
+        outfitLogId: rec.data.outfitLogId,
+        occasionText: rec.data.occasionText,
+        weatherContext: rec.data.weatherContext,
+        selectedItems: snapshots,
+        swapOptions: rec.data.selection.swapOptions,
+      }),
+      hasPro
+        ? this.deps.closetRepository
+            .getAllUserItems(userHash)
+            .then(buildProClosetAudit)
+        : Promise.resolve(undefined),
+    ]);
 
     await this.deps.closetRepository.updateOutfitCardUrl(
       rec.data.outfitLogId,

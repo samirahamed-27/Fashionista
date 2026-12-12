@@ -493,6 +493,37 @@ export class PgClosetRepository implements ClosetRepository {
     return res.rows.map(mapClosetRow);
   }
 
+  async findItemsBySourceUrl(
+    userHash: string,
+    sourceImageUrl: string,
+  ): Promise<ClosetItemRecord[]> {
+    const validHash = UserHashSchema.parse(userHash);
+    const res = await this.pool.query<RawClosetItemRow>(
+      `
+      SELECT
+        id,
+        user_hash,
+        source_image_url,
+        cutout_image_url,
+        category,
+        formality,
+        weather_tags,
+        metadata,
+        search_text,
+        embedding::text AS embedding,
+        visual_embedding::text AS visual_embedding,
+        wear_count,
+        last_worn_at,
+        created_at
+      FROM closet_items
+      WHERE user_hash = $1 AND source_image_url = $2
+      ORDER BY created_at ASC
+      `,
+      [validHash, sourceImageUrl],
+    );
+    return res.rows.map(mapClosetRow);
+  }
+
   async getAllUserItems(userHash: string): Promise<ClosetItemRecord[]> {
     const validHash = UserHashSchema.parse(userHash);
     const res = await this.pool.query<RawClosetItemRow>(

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { buildCanonicalSearchText } from "../ai/vision-tagger.js";
+import { decodeUprightImage } from "../media/cutout-processor.js";
 import {
   UserHashSchema,
   type ClosetItemRecord,
@@ -25,6 +26,7 @@ export interface IngestClosetPhotoResult {
   userHash: string;
   sourceImageUrl: string;
   items: ClosetItemRecord[];
+  deduplicated?: boolean;
   telemetry: {
     vision: NebiusTelemetry;
     embeddings: NebiusTelemetry[];
@@ -75,8 +77,8 @@ export interface IngestClosetPhotoDeps {
 }
 
 /**
- * Orchestrates multi-item wardrobe ingestion:
- * Vision split -> per-item crop & cutout -> upload PNG -> canonical text -> Nebius embedding -> transactional INSERT.
+ * Orchestrates multi-item wardrobe ingestion with single EXIF decode and parallel
+ * per-item cutout + Nebius embedding, followed by transactional INSERT.
  */
 export async function ingestClosetPhoto(
   input: IngestClosetPhotoInput,
@@ -85,49 +87,79 @@ export async function ingestClosetPhoto(
   const userHash = UserHashSchema.parse(input.userHash);
   const { imageBuffer, mimeType, sourceImageUrl } = await resolveImageBuffer(input);
 
-  const visionResult = await deps.visionTagger.detectGarments({
-    imageBuffer,
-    mimeType,
-  });
-
-  const photoId = input.photoId || crypto.randomUUID();
-  const embedTelemetries: NebiusTelemetry[] = [];
-  const preparedItems: NewClosetItem[] = [];
-
-  for (let idx = 0; idx < visionResult.data.items.length; idx++) {
-    const detected = visionResult.data.items[idx]!;
-    const key = `${userHash}/${photoId}-${idx}-${detected.category}.png`;
-
-    const cutout = await deps.cutoutProcessor.processGarmentCutout({
-      imageBuffer,
-      bbox: detected.bbox,
-      key,
-    });
-
-    const searchText = buildCanonicalSearchText(detected);
-    const embedResult = await deps.embeddingProvider.embedText(searchText);
-    embedTelemetries.push(embedResult.telemetry);
-
-    preparedItems.push({
+  // Deduplicate identical photo uploads per user so webhook retries never duplicate items
+  if (deps.closetRepository.findItemsBySourceUrl) {
+    const existing = await deps.closetRepository.findItemsBySourceUrl(
       userHash,
       sourceImageUrl,
-      cutoutImageUrl: cutout.cutoutUrl,
-      category: detected.category,
-      formality: detected.formality,
-      weatherTags: detected.weather_tags.map((t) => t.trim().toLowerCase()),
-      metadata: {
-        sub_type: detected.sub_type,
-        colors: detected.colors,
-        pattern: detected.pattern,
-        fabric: detected.fabric,
-        style_tags: detected.style_tags,
-        bbox: detected.bbox,
-      },
-      searchText,
-      embedding: embedResult.data,
-      visualEmbedding: null,
-    });
+    );
+    if (existing.length > 0) {
+      return {
+        userHash,
+        sourceImageUrl,
+        items: existing,
+        deduplicated: true,
+        telemetry: {
+          vision: { model: "deduped-cache", latencyMs: 1, tokensPerSec: null },
+          embeddings: [],
+        },
+      };
+    }
   }
+
+  // Decode upright image concurrently with Vision VLM detection
+  const [visionResult, preRotated] = await Promise.all([
+    deps.visionTagger.detectGarments({
+      imageBuffer,
+      mimeType,
+    }),
+    decodeUprightImage(imageBuffer).catch(() => undefined),
+  ]);
+
+  const photoId = input.photoId || crypto.randomUUID();
+
+  // Process every detected garment cutout and embedding concurrently
+  const itemResults = await Promise.all(
+    visionResult.data.items.map(async (detected, idx) => {
+      const key = `${userHash}/${photoId}-${idx}-${detected.category}.png`;
+      const searchText = buildCanonicalSearchText(detected);
+
+      const [cutout, embedResult] = await Promise.all([
+        deps.cutoutProcessor.processGarmentCutout({
+          imageBuffer,
+          bbox: detected.bbox,
+          key,
+          preRotated,
+        }),
+        deps.embeddingProvider.embedText(searchText),
+      ]);
+
+      const prepared: NewClosetItem = {
+        userHash,
+        sourceImageUrl,
+        cutoutImageUrl: cutout.cutoutUrl,
+        category: detected.category,
+        formality: detected.formality,
+        weatherTags: detected.weather_tags.map((t) => t.trim().toLowerCase()),
+        metadata: {
+          sub_type: detected.sub_type,
+          colors: detected.colors,
+          pattern: detected.pattern,
+          fabric: detected.fabric,
+          style_tags: detected.style_tags,
+          bbox: detected.bbox,
+        },
+        searchText,
+        embedding: embedResult.data,
+        visualEmbedding: null,
+      };
+
+      return { prepared, embedTelemetry: embedResult.telemetry };
+    }),
+  );
+
+  const preparedItems = itemResults.map((r) => r.prepared);
+  const embedTelemetries = itemResults.map((r) => r.embedTelemetry);
 
   const inserted = await deps.closetRepository.insertItemsTransactionally(preparedItems);
 

@@ -94,6 +94,7 @@ export interface CutoutProcessor {
     imageBuffer: Buffer;
     bbox: Bbox;
     key: string;
+    preRotated?: { data: Buffer; width: number; height: number };
   }): Promise<CutoutResult>;
 }
 
@@ -327,6 +328,10 @@ export interface ClosetRepository {
     itemIds: string[];
   }): Promise<void>;
   getItemsByIds(userHash: string, itemIds: string[]): Promise<ClosetItemRecord[]>;
+  findItemsBySourceUrl?(
+    userHash: string,
+    sourceImageUrl: string,
+  ): Promise<ClosetItemRecord[]>;
   getAllUserItems(userHash: string): Promise<ClosetItemRecord[]>;
   logTripCapsule(capsule: NewTripCapsule): Promise<TripCapsuleRecord>;
   updateTripCapsuleCardUrl(

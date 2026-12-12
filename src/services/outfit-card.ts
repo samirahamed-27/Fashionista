@@ -363,7 +363,7 @@ export class SharpOutfitCardComposer implements OutfitCardComposer {
       },
     })
       .composite(composites)
-      .png()
+      .png({ compressionLevel: 6 })
       .toBuffer();
 
     const suffix = input.variantSuffix ? `-${input.variantSuffix}` : "";
@@ -414,7 +414,7 @@ export class SharpOutfitCardComposer implements OutfitCardComposer {
       },
     })
       .composite(composites)
-      .png()
+      .png({ compressionLevel: 6 })
       .toBuffer();
 
     const key = `capsules/${input.userHash}/${input.capsuleId}.png`;

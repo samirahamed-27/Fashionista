@@ -238,6 +238,15 @@ class InMemoryClosetRepository implements ClosetRepository {
     );
   }
 
+  async findItemsBySourceUrl(
+    userHash: string,
+    sourceImageUrl: string,
+  ): Promise<ClosetItemRecord[]> {
+    return this.items.filter(
+      (item) => item.userHash === userHash && item.sourceImageUrl === sourceImageUrl,
+    );
+  }
+
   async getAllUserItems(userHash: string): Promise<ClosetItemRecord[]> {
     return this.items.filter((item) => item.userHash === userHash);
   }
@@ -1577,5 +1586,124 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     const bytes = Buffer.from(await cutoutRes.arrayBuffer());
     const meta = await sharp(bytes).metadata();
     assert.equal(meta.format, "png");
+  });
+
+  it("caches repeated occasion embeddings, pre-resizes large cutouts, and deduplicates repeat photo uploads", async () => {
+    let embedNetworkCalls = 0;
+    let visionCalls = 0;
+    const mockOpenAI = {
+      chat: {
+        completions: {
+          create: async () => {
+            visionCalls += 1;
+            return {
+              model: "mock-vision-fast",
+              usage: { completion_tokens: 90 },
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      items: [
+                        {
+                          category: "top",
+                          sub_type: "blue oxford shirt",
+                          colors: ["blue"],
+                          pattern: "solid",
+                          fabric: "cotton",
+                          formality: 3,
+                          weather_tags: ["mild"],
+                          style_tags: ["smart-casual"],
+                          bbox: [0, 0, 1, 1],
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            };
+          },
+        },
+      },
+      embeddings: {
+        create: async () => {
+          embedNetworkCalls += 1;
+          return {
+            model: "Qwen/Qwen3-Embedding-8B",
+            usage: { total_tokens: 12 },
+            data: [{ embedding: makeDeterministicVector(embedNetworkCalls, 1536) }],
+          };
+        },
+      },
+    } as unknown as OpenAICompatibleClient;
+
+    // 1. Embedding TTL cache skips repeat API call
+    const embedder = new NebiusEmbeddingProvider({
+      client: mockOpenAI,
+      model: "Qwen/Qwen3-Embedding-8B",
+      dimensions: 1536,
+    });
+    const e1 = await embedder.embedText("date night in san francisco");
+    const e2 = await embedder.embedText("date night in san francisco");
+    assert.equal(embedNetworkCalls, 1);
+    assert.deepEqual(e1.data, e2.data);
+
+    // 2. Large cutout (>600px) gets pre-resized <= 600px AND duplicate photo upload is skipped
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "fashionista-speed-"));
+    tempDirs.push(tmpDir);
+    const storage = new LocalStorageProvider({
+      baseDir: tmpDir,
+      publicBaseUrl: "http://localhost:3000/cutouts",
+    });
+    const cutoutProcessor = new SharpCutoutProcessor({ storage, maxCutoutEdgePx: 600 });
+    const repo = new InMemoryClosetRepository();
+    const userHash = hashUserId("speed@example.com", "speed-secret");
+
+    const largePng = await sharp({
+      create: {
+        width: 1200,
+        height: 1200,
+        channels: 4,
+        background: { r: 30, g: 64, b: 175, alpha: 1 },
+      },
+    })
+      .png()
+      .toBuffer();
+
+    const first = await ingestClosetPhoto(
+      { userHash, imageBuffer: largePng, mimeType: "image/png" },
+      {
+        visionTagger: new NebiusVisionTagger({ client: mockOpenAI, model: "mock-vision-fast" }),
+        cutoutProcessor,
+        embeddingProvider: embedder,
+        closetRepository: repo,
+      },
+    );
+    assert.equal(first.items.length, 1);
+    assert.equal(visionCalls, 1);
+
+    const savedMeta = await sharp(
+      await fs.readFile(
+        path.join(
+          tmpDir,
+          first.items[0]!.cutoutImageUrl.replace("http://localhost:3000/cutouts/", ""),
+        ),
+      ),
+    ).metadata();
+    assert.ok((savedMeta.width ?? 0) <= 600);
+    assert.ok((savedMeta.height ?? 0) <= 600);
+
+    // Repeat upload of identical image deduplicates without calling vision/embed again
+    const second = await ingestClosetPhoto(
+      { userHash, imageBuffer: largePng, mimeType: "image/png" },
+      {
+        visionTagger: new NebiusVisionTagger({ client: mockOpenAI, model: "mock-vision-fast" }),
+        cutoutProcessor,
+        embeddingProvider: embedder,
+        closetRepository: repo,
+      },
+    );
+    assert.equal(second.deduplicated, true);
+    assert.equal(second.items.length, 1);
+    assert.equal(visionCalls, 1);
   });
 });

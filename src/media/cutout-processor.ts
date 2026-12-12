@@ -166,15 +166,34 @@ export class RembgHttpBackgroundRemover implements BackgroundRemover {
   }
 }
 
+export interface PreRotatedImage {
+  data: Buffer;
+  width: number;
+  height: number;
+}
+
+export async function decodeUprightImage(imageBuffer: Buffer): Promise<PreRotatedImage> {
+  const upright = await sharp(imageBuffer)
+    .rotate()
+    .toBuffer({ resolveWithObject: true });
+  return {
+    data: upright.data,
+    width: upright.info.width,
+    height: upright.info.height,
+  };
+}
+
 export class SharpCutoutProcessor implements CutoutProcessor {
   private readonly storage: StorageProvider;
   private readonly backgroundRemover: BackgroundRemover;
   private readonly paddingRatio: number;
+  private readonly maxCutoutEdgePx: number;
 
   constructor(options: {
     storage: StorageProvider;
     backgroundRemover?: BackgroundRemover;
     paddingRatio?: number;
+    maxCutoutEdgePx?: number;
   }) {
     this.storage = options.storage;
     this.backgroundRemover =
@@ -183,29 +202,32 @@ export class SharpCutoutProcessor implements CutoutProcessor {
         ? new RembgHttpBackgroundRemover({ endpointUrl: process.env.REMBG_API_URL })
         : new SharpFallbackBackgroundRemover());
     this.paddingRatio = options.paddingRatio ?? 0.06;
+    this.maxCutoutEdgePx = options.maxCutoutEdgePx ?? 600;
   }
 
   async processGarmentCutout(params: {
     imageBuffer: Buffer;
     bbox: Bbox;
     key: string;
+    preRotated?: PreRotatedImage;
   }): Promise<CutoutResult> {
-    // Normalize EXIF orientation before reading dimensions & extracting crop
-    const upright = await sharp(params.imageBuffer)
-      .rotate()
-      .toBuffer({ resolveWithObject: true });
+    const upright = params.preRotated ?? (await decodeUprightImage(params.imageBuffer));
 
     const cropBox = computeCropBox(
-      upright.info.width,
-      upright.info.height,
+      upright.width,
+      upright.height,
       params.bbox,
       this.paddingRatio,
     );
 
     const croppedPng = await sharp(upright.data)
       .extract(cropBox)
+      .resize(this.maxCutoutEdgePx, this.maxCutoutEdgePx, {
+        fit: "inside",
+        withoutEnlargement: true,
+      })
       .ensureAlpha()
-      .png()
+      .png({ compressionLevel: 6 })
       .toBuffer();
 
     const cutoutBuffer = await this.backgroundRemover.removeBackground(croppedPng);
