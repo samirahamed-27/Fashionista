@@ -10,6 +10,7 @@ export async function sendLinqReply({
   chatId,
   to,
   text,
+  mediaUrls = [],
   hasStarted,
   enableRealReplies = process.env.LINQ_ENABLE_REAL_REPLIES === "true",
   apiKey = process.env.LINQ_API_KEY || "",
@@ -32,9 +33,14 @@ export async function sendLinqReply({
     ? `https://api.linqapp.com/api/partner/v3/chats/${encodeURIComponent(chatId)}/messages`
     : "https://api.linqapp.com/api/partner/v3/messages";
 
+  const parts = [
+    ...mediaUrls.map((url) => ({ type: "media", url })),
+    { type: "text", value: text },
+  ];
+
   const body = chatId
-    ? { message: { parts: [{ type: "text", value: text }] } }
-    : { to: [to], message: { parts: [{ type: "text", value: text }] } };
+    ? { message: { parts } }
+    : { to: [to], message: { parts } };
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 3500);

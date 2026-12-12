@@ -4,6 +4,7 @@ import { ClosetStore } from "./closet.js";
 import { parseInboundLinqEvent, sendLinqReply } from "./linq.js";
 import { hashPersonId, verifyLinqWebhook } from "./security.js";
 import { TurnMirror } from "./turns.js";
+import { OutfitImageStore, generateOutfitImage } from "./outfitImage.js";
 import { renderCompanionPage } from "./ui.js";
 
 function readBody(req) {
@@ -27,6 +28,7 @@ function sendJson(res, status, data) {
 export function createApp(config = {}) {
   const closet = new ClosetStore();
   const turns = new TurnMirror(5);
+  const imageStore = new OutfitImageStore(50);
   const seenWebhookIds = new Set();
 
   const webhookSecret = config.webhookSecret ?? process.env.LINQ_WEBHOOK_SECRET ?? "";
@@ -37,6 +39,7 @@ export function createApp(config = {}) {
   const hashSecret = config.hashSecret ?? process.env.HASH_SECRET ?? "dev-local-hash-secret";
   const msProjectSlug = config.msProjectSlug ?? process.env.MS_PROJECT_SLUG ?? "fashionista";
   const msIngestKey = config.msIngestKey ?? process.env.MS_INGEST_KEY ?? "";
+  const geminiKey = config.geminiKey ?? process.env.GEMINI_API_KEY ?? "";
   const fetchImpl = config.fetchImpl ?? fetch;
 
   const server = http.createServer(async (req, res) => {
@@ -64,6 +67,22 @@ export function createApp(config = {}) {
       return;
     }
 
+    if (req.method === "GET" && url.pathname.startsWith("/api/outfit-image/")) {
+      const key = url.pathname.slice("/api/outfit-image/".length);
+      const found = imageStore.get(key);
+      if (!found) {
+        sendJson(res, 404, { error: "image_not_found" });
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": found.mimeType,
+        "Content-Length": found.buffer.length,
+        "Cache-Control": "public, max-age=3600",
+      });
+      res.end(found.buffer);
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/api/turns") {
       const chatId = url.searchParams.get("chatId");
       const userId = chatId ? hashPersonId(chatId, hashSecret) : null;
@@ -88,8 +107,34 @@ export function createApp(config = {}) {
       }
 
       const text = String(body.text || "");
+      if (/^refresh$/i.test(text.trim())) {
+        turns.clear(userId);
+        sendJson(res, 200, {
+          ok: true,
+          userId,
+          cleared: true,
+          reply: "Messages cleared! Tell me where you're headed or ask any fashion question.",
+          simulated: true,
+        });
+        return;
+      }
+
       const attachments = Array.isArray(body.attachments) ? body.attachments : [];
       const outcome = await closet.handleMessage({ userId, text, attachments });
+
+      let imageUrl = null;
+      let imageSimulated = false;
+      if (outcome.ok && outcome.items?.length) {
+        const img = await generateOutfitImage({
+          occasion: outcome.occasionLabel,
+          items: outcome.items,
+          geminiKey,
+          fetchImpl,
+        });
+        const imgKey = imageStore.save(img);
+        imageUrl = `/api/outfit-image/${imgKey}`;
+        imageSimulated = img.simulated;
+      }
 
       turns.record({ userId, role: "user", text, channel: "web", simulated: true });
       turns.record({ userId, role: "assistant", text: outcome.reply, channel: "web", simulated: true });
@@ -98,6 +143,8 @@ export function createApp(config = {}) {
         ok: true,
         userId,
         reply: outcome.reply,
+        imageUrl,
+        imageSimulated,
         simulated: true,
       });
       return;
@@ -164,11 +211,28 @@ export function createApp(config = {}) {
         attachments: parsed.attachments,
       });
 
+      const mediaUrls = [];
+      if (outcome.ok && outcome.items?.length) {
+        const img = await generateOutfitImage({
+          occasion: outcome.occasionLabel,
+          items: outcome.items,
+          geminiKey,
+          fetchImpl,
+        });
+        const imgKey = imageStore.save(img);
+        const host = req.headers["x-forwarded-host"] || req.headers.host;
+        const proto = req.headers["x-forwarded-proto"] || "https";
+        if (host && img.mimeType !== "image/svg+xml") {
+          mediaUrls.push(`${proto}://${host}/api/outfit-image/${imgKey}`);
+        }
+      }
+
       const hasStarted = closet.hasStarted(userId);
       const sendResult = await sendLinqReply({
         chatId: parsed.chatId,
         to: parsed.senderHandle,
         text: outcome.reply,
+        mediaUrls,
         hasStarted,
         enableRealReplies,
         apiKey,

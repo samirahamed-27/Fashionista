@@ -44,4 +44,10 @@ export class TurnMirror {
     }
     return [...this.linqTurns];
   }
+
+  clear(userId) {
+    if (userId) {
+      this.byUser.delete(userId);
+    }
+  }
 }
