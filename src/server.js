@@ -35,13 +35,19 @@ export function createApp(config = {}) {
   const enableRealReplies =
     config.enableRealReplies ?? process.env.LINQ_ENABLE_REAL_REPLIES === "true";
   const hashSecret = config.hashSecret ?? process.env.HASH_SECRET ?? "dev-local-hash-secret";
+  const msProjectSlug = config.msProjectSlug ?? process.env.MS_PROJECT_SLUG ?? "fashionista";
+  const msIngestKey = config.msIngestKey ?? process.env.MS_INGEST_KEY ?? "";
   const fetchImpl = config.fetchImpl ?? fetch;
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://localhost");
 
     if (req.method === "GET" && url.pathname === "/") {
-      const html = renderCompanionPage({ phoneE164, realRepliesEnabled: enableRealReplies });
+      const html = renderCompanionPage({
+        phoneE164,
+        realRepliesEnabled: enableRealReplies,
+        projectSlug: msProjectSlug,
+      });
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(html);
       return;
@@ -132,6 +138,24 @@ export function createApp(config = {}) {
 
       // Isolate closet per hashed sender + chat
       const userId = hashPersonId(`${parsed.senderHandle}:${parsed.chatId}`, hashSecret);
+
+      if (msIngestKey) {
+        const senderHash = hashPersonId(parsed.senderHandle, hashSecret);
+        fetchImpl("https://app.merryshipmas.com/api/v1/public/users", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-MS-Ingest-Key": msIngestKey,
+          },
+          body: JSON.stringify({
+            project_id: msProjectSlug,
+            channel: "linq",
+            hashed_person_id: senderHash,
+          }),
+          signal: AbortSignal.timeout(3000),
+        }).catch(() => {});
+      }
+
       const outcome = await closet.handleMessage({
         userId,
         text: parsed.text,
