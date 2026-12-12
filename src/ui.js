@@ -1,5 +1,6 @@
-export function renderCompanionPage({ phoneE164, realRepliesEnabled }) {
+export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug = "fashionista" }) {
   const safePhone = String(phoneE164 || "+15550100000").replace(/[^+\d]/g, "");
+  const safeSlug = String(projectSlug || "fashionista").replace(/[^a-zA-Z0-9_-]/g, "");
   const smsHref = `sms:${safePhone}?&body=START`;
   const isPlaceholder = safePhone === "+15550100000";
 
@@ -119,6 +120,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled }) {
 
     refreshTurns();
   </script>
+  <script defer src="https://app.merryshipmas.com/u.js" data-project="${safeSlug}"></script>
 </body>
 </html>`;
 }
