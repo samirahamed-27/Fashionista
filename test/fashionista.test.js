@@ -1,0 +1,347 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { createApp } from "../src/server.js";
+
+const TEST_SECRET = "whsec_" + Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
+
+function signWebhook(secret, msgId, timestamp, rawBody) {
+  const keyBytes = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
+  const sig = crypto
+    .createHmac("sha256", keyBytes)
+    .update(`${msgId}.${timestamp}.${rawBody}`)
+    .digest("base64");
+  return `v1,${sig}`;
+}
+
+function makeLinqEvent({ eventId = "evt_1", eventType = "message.received", chatId = "chat_a", handle = "+14155550101", text = "START", isMe = false }) {
+  return JSON.stringify({
+    api_version: "v3",
+    webhook_version: "2026-02-03",
+    event_type: eventType,
+    event_id: eventId,
+    data: {
+      chat: { id: chatId },
+      sender_handle: { handle, is_me: isMe },
+      parts: [{ type: "text", value: text }],
+    },
+  });
+}
+
+async function withServer(config, fn) {
+  const { server } = createApp(config);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    await fn(baseUrl);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+describe("Fashionista iMessage Stylist", () => {
+  it("handles a realistic closet + occasion + follow-up conversation", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "user_alice_chat";
+
+      let res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "START" }),
+      });
+      let data = await res.json();
+      assert.match(data.reply, /Welcome to Fashionista/i);
+
+      for (const item of [
+        "photo: white linen shirt",
+        "photo: dark chinos",
+        "photo: navy blazer",
+        "photo: brown suede loafers",
+      ]) {
+        res = await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId, text: item }),
+        });
+        data = await res.json();
+        assert.match(data.reply, /Saved/i);
+      }
+
+      res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "date night" }),
+      });
+      data = await res.json();
+      assert.match(data.reply, /white linen shirt/i);
+      assert.match(data.reply, /dark chinos/i);
+
+      // Follow-up: warmer
+      res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "something warmer" }),
+      });
+      data = await res.json();
+      assert.match(data.reply, /warmer layer/i);
+      assert.match(data.reply, /navy blazer/i);
+    });
+  });
+
+  it("handles failure case when closet lacks items for the requested occasion", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "user_empty_ski";
+      await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "photo: white t-shirt" }),
+      });
+
+      const res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "ski trip" }),
+      });
+      const data = await res.json();
+      assert.match(data.reply, /none fit a ski trip/i);
+      assert.match(data.reply, /avoid guessing clothes you do not own/i);
+    });
+  });
+
+  it("isolates private closets between separate chats", async () => {
+    await withServer({}, async (baseUrl) => {
+      await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "chat_alpha", text: "photo: red silk dress" }),
+      });
+
+      const res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "chat_beta", text: "date night" }),
+      });
+      const data = await res.json();
+      assert.doesNotMatch(data.reply, /red silk dress/i);
+      assert.match(data.reply, /private closet is empty/i);
+    });
+  });
+
+  it("verifies Linq webhooks, blocks replay/bad signatures, deduplicates deliveries, and mocks replies", async () => {
+    const now = 1700000000;
+    const mockCalls = [];
+    const mockFetch = async (url, opts) => {
+      mockCalls.push({ url, opts });
+      return new Response(JSON.stringify({ id: "msg_mock_1" }), { status: 200 });
+    };
+
+    await withServer(
+      {
+        webhookSecret: TEST_SECRET,
+        apiKey: "linq_test_key",
+        enableRealReplies: true,
+        nowSeconds: () => now,
+        fetchImpl: mockFetch,
+      },
+      async (baseUrl) => {
+        const rawBody = makeLinqEvent({ eventId: "evt_dup_1", text: "START" });
+        const msgId = "msg_dup_1";
+        const sig = signWebhook(TEST_SECRET, msgId, String(now), rawBody);
+
+        // 1. Valid webhook triggers mock Linq reply after START
+        const r1 = await fetch(`${baseUrl}/api/webhooks/linq`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "webhook-id": msgId,
+            "webhook-timestamp": String(now),
+            "webhook-signature": sig,
+          },
+          body: rawBody,
+        });
+        const d1 = await r1.json();
+        assert.equal(r1.status, 200);
+        assert.equal(d1.delivery.sent, true);
+        assert.equal(mockCalls.length, 1);
+
+        // 2. Duplicate delivery is ignored
+        const r2 = await fetch(`${baseUrl}/api/webhooks/linq`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "webhook-id": msgId,
+            "webhook-timestamp": String(now),
+            "webhook-signature": sig,
+          },
+          body: rawBody,
+        });
+        const d2 = await r2.json();
+        assert.equal(r2.status, 200);
+        assert.equal(d2.duplicate, true);
+        assert.equal(mockCalls.length, 1);
+
+        // 3. Stale timestamp (>300s) rejected
+        const staleTs = String(now - 301);
+        const staleSig = signWebhook(TEST_SECRET, "msg_stale", staleTs, rawBody);
+        const r3 = await fetch(`${baseUrl}/api/webhooks/linq`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "webhook-id": "msg_stale",
+            "webhook-timestamp": staleTs,
+            "webhook-signature": staleSig,
+          },
+          body: rawBody,
+        });
+        assert.equal(r3.status, 401);
+
+        // 4. Outbound echo ignored
+        const echoBody = makeLinqEvent({ eventId: "evt_echo", isMe: true, text: "Welcome" });
+        const echoSig = signWebhook(TEST_SECRET, "msg_echo", String(now), echoBody);
+        const r4 = await fetch(`${baseUrl}/api/webhooks/linq`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "webhook-id": "msg_echo",
+            "webhook-timestamp": String(now),
+            "webhook-signature": echoSig,
+          },
+          body: echoBody,
+        });
+        const d4 = await r4.json();
+        assert.equal(d4.ignored, true);
+        assert.equal(d4.reason, "outbound_echo");
+      }
+    );
+  });
+
+  it("keeps real replies off until START and exposes health, companion page, and redacted turns", async () => {
+    const now = 1700000000;
+    const mockCalls = [];
+    await withServer(
+      {
+        webhookSecret: TEST_SECRET,
+        apiKey: "linq_test_key",
+        enableRealReplies: true,
+        nowSeconds: () => now,
+        fetchImpl: async (url) => {
+          mockCalls.push(url);
+          return new Response("{}", { status: 200 });
+        },
+      },
+      async (baseUrl) => {
+        // Message without START -> real reply stays OFF
+        const rawBody = makeLinqEvent({
+          eventId: "evt_no_start",
+          chatId: "chat_no_start",
+          handle: "+14155559999",
+          text: "Call me at +1 415-555-9999 or user@example.com",
+        });
+        const sig = signWebhook(TEST_SECRET, "msg_no_start", String(now), rawBody);
+        const whRes = await fetch(`${baseUrl}/api/webhooks/linq`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "webhook-id": "msg_no_start",
+            "webhook-timestamp": String(now),
+            "webhook-signature": sig,
+          },
+          body: rawBody,
+        });
+        const whData = await whRes.json();
+        assert.equal(whData.delivery.simulated, true);
+        assert.equal(whData.delivery.reason, "awaiting_user_START");
+        assert.equal(mockCalls.length, 0);
+
+        // /api/turns redacts phone and email
+        const turnsRes = await fetch(`${baseUrl}/api/turns`);
+        const turnsData = await turnsRes.json();
+        assert.ok(turnsData.turns.length <= 5);
+        const joined = JSON.stringify(turnsData.turns);
+        assert.doesNotMatch(joined, /415-555-9999/);
+        assert.doesNotMatch(joined, /user@example\.com/);
+        assert.match(joined, /\[phone-redacted\]/);
+        assert.match(joined, /\[email-redacted\]/);
+
+        // /api/health and /
+        const health = await fetch(`${baseUrl}/api/health`);
+        assert.equal(health.status, 200);
+        const page = await fetch(`${baseUrl}/`);
+        const html = await page.text();
+        assert.equal(page.status, 200);
+        assert.match(html, /sms:\+15550100000\?&body=START/);
+      }
+    );
+  });
+
+  it("suggests multiple outfit options with human-style reasoning", async () => {
+    await withServer({}, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId: "multi_option_user",
+          text: "date night",
+          seedSamples: true,
+        }),
+      });
+      const data = await res.json();
+      assert.equal(data.ok, true);
+      assert.match(data.reply, /Option 1/i);
+      assert.match(data.reply, /Option 2/i);
+      assert.match(data.reply, /Why I picked this:/i);
+    });
+  });
+
+  it("understands free-form occasions with typos and general fashion questions", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "freeform_user";
+
+      // 1. Typo in free-form occasion
+      let res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId,
+          text: "friends burthday",
+          seedSamples: true,
+        }),
+      });
+      let data = await res.json();
+      assert.equal(data.ok, true);
+      assert.match(data.reply, /friends burthday/i);
+      assert.match(data.reply, /Option 1/i);
+      assert.match(data.reply, /Why I picked this:/i);
+
+      // 2. General fashion question (color pairing)
+      res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId,
+          text: "what colors go with navy?",
+          seedSamples: true,
+        }),
+      });
+      data = await res.json();
+      assert.equal(data.ok, true);
+      assert.match(data.reply, /navy/i);
+      assert.match(data.reply, /white|olive|brown/i);
+
+      // 3. Item-specific styling question
+      res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId,
+          text: "how should I style my navy blazer?",
+          seedSamples: true,
+        }),
+      });
+      data = await res.json();
+      assert.equal(data.ok, true);
+      assert.match(data.reply, /navy tailored blazer/i);
+    });
+  });
+});

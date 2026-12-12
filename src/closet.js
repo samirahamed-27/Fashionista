@@ -1,0 +1,345 @@
+import { runStylistAgent } from "./stylist.js";
+
+/**
+ * Fashionista private closet store & occasion-based outfit recommender.
+ * Each user (keyed by hashed_person_id or isolated chatId) only ever sees their own clothes.
+ */
+
+const CATEGORY_KEYWORDS = {
+  top: ["shirt", "tee", "t-shirt", "blouse", "sweater", "hoodie", "polo", "top", "kurta", "turtleneck"],
+  outerwear: ["jacket", "blazer", "coat", "cardigan", "overshirt", "trench"],
+  bottom: ["jeans", "chinos", "trousers", "pants", "skirt", "shorts", "slacks"],
+  onepiece: ["dress", "jumpsuit", "suit", "saree"],
+  shoes: ["sneakers", "loafers", "boots", "heels", "sandals", "shoes", "oxfords"],
+};
+
+const OCCASION_RULES = {
+  wedding: {
+    tags: ["formal", "smart"],
+    label: "wedding",
+    fallbackTip: "text a photo of a blazer, dress, or formal shoes to unlock wedding outfits",
+  },
+  date: {
+    tags: ["smart", "casual", "evening"],
+    label: "date night",
+    fallbackTip: "text a photo of a nice top, dress, or jacket to build your date-night look",
+  },
+  office: {
+    tags: ["formal", "smart", "work"],
+    label: "office / meeting",
+    fallbackTip: "text a photo of a button-down shirt, blazer, or trousers",
+  },
+  casual: {
+    tags: ["casual", "everyday"],
+    label: "casual hangout",
+    fallbackTip: "text a photo of a t-shirt, jeans, or sneakers",
+  },
+  gym: {
+    tags: ["athletic", "sport"],
+    label: "gym / workout",
+    fallbackTip: "text a photo of athletic wear or running shoes",
+  },
+  ski: {
+    tags: ["winter", "snow", "thermal"],
+    label: "ski trip",
+    fallbackTip: "text a photo of a winter parka, thermal top, or snow boots",
+  },
+};
+
+function inferCategory(description) {
+  const lower = description.toLowerCase();
+  for (const [category, words] of Object.entries(CATEGORY_KEYWORDS)) {
+    if (words.some((w) => lower.includes(w))) return category;
+  }
+  return "top";
+}
+
+function inferTags(description, category) {
+  const lower = description.toLowerCase();
+  const tags = new Set();
+  if (/(blazer|suit|oxford|heels|silk|dress|trousers|slacks|kurta)/.test(lower)) tags.add("formal");
+  if (/(blazer|chinos|loafers|linen|oxford|cardigan|shirt|blouse|boots)/.test(lower)) tags.add("smart");
+  if (/(tee|t-shirt|jeans|sneakers|hoodie|shorts|denim|casual)/.test(lower)) tags.add("casual");
+  if (/(gym|running|athletic|jogger|leggings|sport)/.test(lower)) tags.add("athletic");
+  if (/(parka|wool|coat|thermal|puffer|snow|warm|sweater)/.test(lower)) tags.add("winter");
+  if (/(jacket|coat|sweater|cardigan|hoodie|blazer)/.test(lower)) tags.add("warm");
+  if (tags.size === 0) {
+    tags.add(category === "outerwear" ? "smart" : "casual");
+  }
+  return [...tags];
+}
+
+function detectOccasion(text) {
+  const lower = text.toLowerCase();
+  if (/(wedding|reception|gala)/.test(lower)) return OCCASION_RULES.wedding;
+  if (/(date|dinner|anniversary|party|night out)/.test(lower)) return OCCASION_RULES.date;
+  if (/(office|work|meeting|interview|presentation)/.test(lower)) return OCCASION_RULES.office;
+  if (/(gym|workout|run|fitness)/.test(lower)) return OCCASION_RULES.gym;
+  if (/(ski|snow|mountain|blizzard)/.test(lower)) return OCCASION_RULES.ski;
+  if (/(coffee|casual|brunch|weekend|errand|hangout)/.test(lower)) return OCCASION_RULES.casual;
+  return null;
+}
+
+function formatItemList(items) {
+  const labels = items.map((i) => i.label);
+  if (labels.length === 1) return labels[0];
+  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
+  return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
+}
+
+function explainOutfit(items, occasionRule, { warmer = false, optionIndex = 0 } = {}) {
+  const hasOuterwear = items.some((i) => i.category === "outerwear");
+  const hasOnePiece = items.some((i) => i.category === "onepiece");
+  const labelsLower = items.map((i) => i.label.toLowerCase()).join(" ");
+  const hasSneakers = /sneaker/.test(labelsLower);
+  const hasLoafersOrBoots = /(loafer|boot|oxford|heel)/.test(labelsLower);
+  const hasSweater = /(sweater|cardigan|hoodie|turtleneck)/.test(labelsLower);
+
+  const reasons = [];
+
+  if (warmer && hasOuterwear) {
+    reasons.push("Adding that extra layer keeps you warm without losing the vibe");
+  } else if (occasionRule.label === "date night") {
+    if (hasOnePiece) {
+      reasons.push("It's effortless and flattering—you look put-together without trying too hard");
+    } else if (hasOuterwear) {
+      reasons.push("The outer layer sharpens everything up so it feels intentional for evening");
+    } else if (hasSweater) {
+      reasons.push("It feels cozy and approachable while still looking sharp across the table");
+    } else {
+      reasons.push("Clean, relaxed, and easy to wear from dinner straight to drinks");
+    }
+  } else if (occasionRule.label === "office / meeting") {
+    if (hasOuterwear) {
+      reasons.push("It reads polished and confident without feeling stiff");
+    } else {
+      reasons.push("Neat, comfortable for a full workday, and camera-ready if you have calls");
+    }
+  } else if (occasionRule.label === "wedding") {
+    reasons.push("It hits the right dressed-up note for a celebration while staying comfortable for hours");
+  } else if (occasionRule.label === "casual hangout") {
+    reasons.push("Easygoing and comfortable, so you look pulled together without feeling overdressed");
+  } else if (occasionRule.label === "gym / workout") {
+    reasons.push("Breathable and practical so nothing gets in the way of moving");
+  } else if (occasionRule.label === "ski trip") {
+    reasons.push("Built to trap heat and handle cold weather comfortably");
+  } else {
+    reasons.push("The pieces balance each other nicely for what you've got planned");
+  }
+
+  if (hasSneakers && optionIndex > 0) {
+    reasons.push("and the sneakers keep the whole look a bit more laid-back");
+  } else if (hasLoafersOrBoots && optionIndex > 0) {
+    reasons.push("and the footwear dresses it up a notch");
+  } else if (!hasOuterwear && optionIndex > 0) {
+    reasons.push("and skipping the extra layer gives you a lighter, simpler option");
+  }
+
+  const combined = reasons.length > 1 ? `${reasons[0]}, ${reasons[1]}.` : `${reasons[0]}.`;
+  return combined;
+}
+
+export class ClosetStore {
+  constructor() {
+    // Map<userId, { started: boolean, items: Array, lastOccasion: object|null, offset: number }>
+    this.users = new Map();
+  }
+
+  getOrCreateUser(userId) {
+    if (!this.users.has(userId)) {
+      this.users.set(userId, {
+        started: false,
+        items: [],
+        lastOccasion: null,
+        offset: 0,
+      });
+    }
+    return this.users.get(userId);
+  }
+
+  hasStarted(userId) {
+    return Boolean(this.users.get(userId)?.started);
+  }
+
+  seedSampleCloset(userId) {
+    const user = this.getOrCreateUser(userId);
+    if (user.items.length > 0) return;
+    const samples = [
+      "[SIMULATED SAMPLE] White linen button-down shirt",
+      "[SIMULATED SAMPLE] Navy tailored blazer",
+      "[SIMULATED SAMPLE] Dark olive chinos",
+      "[SIMULATED SAMPLE] White leather sneakers",
+      "[SIMULATED SAMPLE] Brown suede loafers",
+      "[SIMULATED SAMPLE] Charcoal crewneck sweater",
+    ];
+    for (const desc of samples) {
+      this.addItem(userId, desc);
+    }
+  }
+
+  addItem(userId, rawDescription, attachmentCount = 0) {
+    const user = this.getOrCreateUser(userId);
+    const cleanDesc = rawDescription
+      .replace(/^(photo:|add:|closet:)\s*/i, "")
+      .trim();
+    const label = cleanDesc || `Clothing photo #${user.items.length + 1}`;
+    const category = inferCategory(label);
+    const tags = inferTags(label, category);
+    const item = {
+      id: `item_${user.items.length + 1}`,
+      label,
+      category,
+      tags,
+      hasPhoto: attachmentCount > 0 || /^photo:/i.test(rawDescription),
+    };
+    user.items.push(item);
+    return item;
+  }
+
+  recommendOutfit(userId, occasionRule, { warmer = false, swap = false } = {}) {
+    const user = this.getOrCreateUser(userId);
+    if (user.items.length === 0) {
+      return {
+        ok: false,
+        reply: `Your private closet is empty. Text a photo (or type "photo: navy blazer") to add your first item, then ask for a ${occasionRule.label} outfit.`,
+      };
+    }
+
+    const matchesOccasion = (item) =>
+      item.tags.some((t) => occasionRule.tags.includes(t));
+
+    const matchingItems = user.items.filter(matchesOccasion);
+    if (matchingItems.length === 0) {
+      return {
+        ok: false,
+        reply: `I checked your ${user.items.length} saved item(s), and none fit a ${occasionRule.label}. To avoid guessing clothes you do not own, ${occasionRule.fallbackTip}.`,
+      };
+    }
+
+    if (swap) user.offset += 1;
+
+    const buildCombo = (offset, { includeOuterwear = true } = {}) => {
+      const pickByCategory = (cat, pool) => {
+        const candidates = pool.filter((i) => i.category === cat);
+        if (candidates.length === 0) return null;
+        return candidates[offset % candidates.length];
+      };
+
+      const onePiece = pickByCategory("onepiece", matchingItems);
+      const top = pickByCategory("top", matchingItems) || pickByCategory("top", user.items);
+      const bottom = pickByCategory("bottom", matchingItems) || pickByCategory("bottom", user.items);
+      const shoes = pickByCategory("shoes", matchingItems) || pickByCategory("shoes", user.items);
+      const outerwear = !includeOuterwear
+        ? null
+        : warmer
+          ? user.items.find((i) => i.category === "outerwear" || i.tags.includes("warm"))
+          : pickByCategory("outerwear", matchingItems);
+
+      return onePiece
+        ? [onePiece, outerwear, shoes].filter(Boolean)
+        : [top, bottom, outerwear, shoes].filter(Boolean);
+    };
+
+    const comboKey = (items) => items.map((i) => i.id).join("|");
+    const firstCombo = buildCombo(user.offset, { includeOuterwear: true });
+
+    if (firstCombo.length === 0) {
+      return {
+        ok: false,
+        reply: `You have ${user.items.length} item(s), but not enough matching pieces for a ${occasionRule.label}. ${occasionRule.fallbackTip}.`,
+      };
+    }
+
+    const combos = [firstCombo];
+    const seen = new Set([comboKey(firstCombo)]);
+
+    // Try generating a second distinct outfit option
+    const altWithDifferentOffset = buildCombo(user.offset + 1, { includeOuterwear: true });
+    if (altWithDifferentOffset.length > 0 && !seen.has(comboKey(altWithDifferentOffset))) {
+      combos.push(altWithDifferentOffset);
+      seen.add(comboKey(altWithDifferentOffset));
+    } else if (!warmer) {
+      // If all categories only have one option, offer a lighter variation without outerwear
+      const lighterAlt = buildCombo(user.offset, { includeOuterwear: false });
+      if (lighterAlt.length > 0 && !seen.has(comboKey(lighterAlt))) {
+        combos.push(lighterAlt);
+        seen.add(comboKey(lighterAlt));
+      }
+    }
+
+    user.lastOccasion = occasionRule;
+
+    const intro = warmer
+      ? `Got it—let's add a warmer layer for your ${occasionRule.label} so you're comfortable:`
+      : swap
+        ? `Sure thing, let's switch it up for your ${occasionRule.label}. Here's what I'd pull instead:`
+        : combos.length > 1
+          ? `For ${occasionRule.label}, here are a couple of looks I'd put together from your closet:`
+          : `For ${occasionRule.label}, here's what I'd wear from your closet:`;
+
+    const formattedOptions = combos.map((items, idx) => {
+      const reason = explainOutfit(items, occasionRule, { warmer, optionIndex: idx });
+      if (combos.length === 1) {
+        return `Go with ${formatItemList(items)}.\nWhy I picked this: ${reason}`;
+      }
+      const lead = idx === 0 ? "Option 1 — Go with" : "Option 2 — Or try";
+      return `${lead} ${formatItemList(items)}.\nWhy I picked this: ${reason}`;
+    });
+
+    const outro = `If you want to tweak either one, just say "swap" for a fresh mix or "warmer" if you need an extra layer.`;
+
+    return {
+      ok: true,
+      reply: `${intro}\n\n${formattedOptions.join("\n\n")}\n\n${outro}`,
+    };
+  }
+
+  /**
+   * Handle an incoming message for a specific isolated userId.
+   */
+  async handleMessage({ userId, text = "", attachments = [] }) {
+    const user = this.getOrCreateUser(userId);
+    const trimmed = String(text || "").trim();
+
+    if (/^start$/i.test(trimmed)) {
+      user.started = true;
+      return {
+        startedNow: true,
+        reply:
+          "Welcome to Fashionista! Your closet is private to this chat. Text a photo of your clothes (or type 'photo: navy blazer') to save them, then tell me your occasion (like 'date night' or 'office').",
+      };
+    }
+
+    if (/^(closet|list|my clothes)$/i.test(trimmed)) {
+      if (user.items.length === 0) {
+        return { reply: "Your private closet has 0 items. Send a photo or type 'photo: white shirt' to add one." };
+      }
+      const list = user.items.map((i, idx) => `${idx + 1}. ${i.label}`).join("\n");
+      return { reply: `Your private closet (${user.items.length} items):\n${list}` };
+    }
+
+    // Adding an item via photo attachment or explicit add/photo prefix
+    if (attachments.length > 0 || /^(photo:|add:|closet:)/i.test(trimmed)) {
+      const item = this.addItem(userId, trimmed || `Photo item`, attachments.length);
+      return {
+        addedItem: item,
+        reply: `Saved "${item.label}" (${item.category}) to your private closet. You now have ${user.items.length} item(s). Text an occasion when you are ready for an outfit!`,
+      };
+    }
+
+    // Follow-ups on the last occasion
+    if (user.lastOccasion && /(warmer|cold|chilly|layer|jacket)/i.test(trimmed)) {
+      return this.recommendOutfit(userId, user.lastOccasion, { warmer: true });
+    }
+    if (user.lastOccasion && /(swap|different|another|else|change)/i.test(trimmed)) {
+      return this.recommendOutfit(userId, user.lastOccasion, { swap: true });
+    }
+
+    // Delegate any free-form occasion, typo, or general fashion question to the stylist agent
+    return runStylistAgent({
+      text: trimmed,
+      userItems: user.items,
+      recommendForOccasion: (occasion) => this.recommendOutfit(userId, occasion),
+    });
+  }
+}

@@ -1,0 +1,263 @@
+/**
+ * Fashionista Stylist Agent
+ * - Uses Gemini or OpenAI when an API key is configured in env.
+ * - Always provides a rich, typo-tolerant local fashion & outfit NLU engine
+ *   so any free-form occasion ("friends burthday"), closet pairing question,
+ *   or general fashion question works out of the box without preset prompts.
+ */
+
+const OCCASION_PATTERNS = [
+  {
+    regex: /(wedding|reception|gala|black tie|bridal|engagement)/,
+    tags: ["formal", "smart"],
+    label: "wedding",
+    fallbackTip: "text a photo of a blazer, dress, or formal shoes to unlock wedding outfits",
+  },
+  {
+    regex: /(birthd|burthd|bday|b-day|party|celebrat|club|bar|drinks|rooftop|lounge|concert|festival|night out|date|dinner|anniversary)/,
+    tags: ["smart", "casual", "evening"],
+    label: null, // use user's own phrasing when available
+    defaultLabel: "a night out",
+    fallbackTip: "text a photo of a nice top, dress, or jacket to build your look",
+  },
+  {
+    regex: /(office|work|meeting|interview|presentation|conference|networking|client|corporate|internship)/,
+    tags: ["formal", "smart", "work"],
+    label: "office / meeting",
+    fallbackTip: "text a photo of a button-down shirt, blazer, or trousers",
+  },
+  {
+    regex: /(gym|workout|run|fitness|pilates|yoga|hike|hiking|trail|sport)/,
+    tags: ["athletic", "sport"],
+    label: "gym / workout",
+    fallbackTip: "text a photo of athletic wear or running shoes",
+  },
+  {
+    regex: /(ski|snow|mountain|blizzard|freezing|subzero)/,
+    tags: ["winter", "snow", "thermal"],
+    label: "ski trip",
+    fallbackTip: "text a photo of a winter parka, thermal top, or snow boots",
+  },
+  {
+    regex: /(graduation|ceremony|church|temple|mosque|family dinner|thanksgiving|holiday|brunch|museum|gallery)/,
+    tags: ["smart", "formal", "casual"],
+    label: null,
+    defaultLabel: "the occasion",
+    fallbackTip: "text a photo of a clean shirt, chinos, dress, or blazer",
+  },
+  {
+    regex: /(coffee|casual|weekend|errand|hangout|chill|mall|movie|park|picnic|travel|flight|airport|beach)/,
+    tags: ["casual", "everyday"],
+    label: null,
+    defaultLabel: "a casual hangout",
+    fallbackTip: "text a photo of a t-shirt, jeans, or sneakers",
+  },
+];
+
+function extractOccasionPhrase(text) {
+  const cleaned = text
+    .replace(/^(what should i wear (to|for)|what do i wear (to|for)|outfit for|dress for|going to|i('m| am) going to|heading to|i have|for)\s+/i, "")
+    .replace(/[?!.]+$/g, "")
+    .trim();
+  return cleaned.length > 0 && cleaned.length <= 60 ? cleaned : null;
+}
+
+export function inferOccasionFromText(text) {
+  const lower = String(text || "").toLowerCase().trim();
+  if (!lower) return null;
+
+  for (const rule of OCCASION_PATTERNS) {
+    if (rule.regex.test(lower)) {
+      const phrase = extractOccasionPhrase(text);
+      return {
+        tags: rule.tags,
+        label: rule.label || phrase || rule.defaultLabel,
+        fallbackTip: rule.fallbackTip,
+      };
+    }
+  }
+
+  // If the user is clearly asking for an outfit or naming an event/place,
+  // treat it as a smart-casual occasion rather than rejecting it.
+  const looksLikeOutfitRequest =
+    /(wear|outfit|dress|attire|fit|look|going to|heading to|invited to|event|trip|dinner|lunch|evening)/i.test(lower);
+  const isShortEventPhrase = lower.split(/\s+/).length <= 5 && !/^(hi|hey|hello|help|thanks|thank you|\?+)$/i.test(lower);
+
+  if (looksLikeOutfitRequest || isShortEventPhrase) {
+    const phrase = extractOccasionPhrase(text) || lower;
+    return {
+      tags: ["smart", "casual", "formal"],
+      label: phrase,
+      fallbackTip: "text a photo of a top, bottom, or jacket so I can style it for you",
+    };
+  }
+
+  return null;
+}
+
+function answerGeneralFashionQuestion(text, userItems) {
+  const lower = text.toLowerCase();
+
+  // 1. Color pairing questions
+  if (/(color|colour|match|go with|pair with|goes with)/i.test(lower)) {
+    if (/navy/.test(lower)) {
+      return "Navy is one of the easiest colors to style—it pairs effortlessly with crisp white, olive green, khaki/tan, grey, burgundy, and brown leather or suede.";
+    }
+    if (/olive|green/.test(lower)) {
+      return "Olive goes really well with white, cream, black, navy, denim, and warm browns like tan or suede loafers.";
+    }
+    if (/black/.test(lower)) {
+      return "Black works with almost everything: white and grey for sharp contrast, camel/tan to soften it, or deep jewel tones like burgundy and forest green.";
+    }
+    if (/white|cream/.test(lower)) {
+      return "White and cream are clean anchors—pair them with navy, olive, charcoal, denim, or earth tones, and let your shoes or jacket bring the contrast.";
+    }
+    return "A good rule of thumb: stick to 1–2 neutral anchors (like navy, white, charcoal, olive, or denim) and add one texture or accent piece—like suede shoes or a structured jacket—so it looks intentional without clashing.";
+  }
+
+  // 2. Closet gap / "what am I missing" questions
+  if (/(missing|need|buy|shop|gap|add next|should i get)/i.test(lower)) {
+    const cats = new Set(userItems.map((i) => i.category));
+    const missing = [];
+    if (!cats.has("outerwear")) missing.push("a versatile jacket or blazer (great for layering)");
+    if (!cats.has("top")) missing.push("a clean everyday top or button-down");
+    if (!cats.has("bottom")) missing.push("a pair of dark jeans or chinos");
+    if (!cats.has("shoes")) missing.push("a clean pair of sneakers or loafers");
+    if (missing.length === 0) {
+      return `You've actually got all the core bases covered across your ${userItems.length} saved items! If you want to level up, a textured knit, a casual overshirt, or a dressier shoe gives you even more range.`;
+    }
+    return `Looking at your ${userItems.length} saved item(s), the biggest upgrade would be ${missing.join(" and ")}. Text a photo whenever you add one!`;
+  }
+
+  // 3. Shoe / styling / sneaker etiquette questions
+  if (/(sneaker|shoe|shoes|loafer|boot|heel)/i.test(lower)) {
+    return "Clean minimalist sneakers work great for casual hangouts, coffee, and relaxed birthday dinners—just keep them scuff-free. If the spot is upscale or formal, swap to loafers, boots, or heels to instantly sharpen the same outfit.";
+  }
+
+  // 4. Greeting / help
+  if (/^(hi|hey|hello|yo|sup|help|what can you do)/i.test(lower.trim())) {
+    return "Hey! Tell me anywhere you're headed (like 'friends birthday', 'office', or 'rooftop drinks'), ask any fashion question, or text a photo of your clothes to add them to your private closet.";
+  }
+
+  return null;
+}
+
+function findMentionedClosetItem(text, userItems) {
+  const lower = text.toLowerCase();
+  return userItems.find((item) => {
+    const clean = item.label.replace(/^\[SIMULATED SAMPLE\]\s*/i, "").toLowerCase();
+    const words = clean.split(/\s+/).filter((w) => w.length >= 4);
+    return words.some((w) => lower.includes(w));
+  });
+}
+
+async function callExternalLLM({ text, userItems, apiKey, provider }) {
+  const closetList =
+    userItems.length > 0
+      ? userItems.map((i) => `- ${i.label} (${i.category})`).join("\n")
+      : "(Closet is currently empty)";
+
+  const systemPrompt = [
+    "You are Fashionista, a warm, human-sounding personal stylist texting a friend.",
+    "Answer any fashion, styling, or occasion question naturally—never ask for preset inputs.",
+    "When recommending outfits from the user's closet, ONLY use items listed in their Private Closet below (never invent clothes they don't own).",
+    "Give 2 distinct outfit options when their closet has enough pieces, and briefly explain why each outfit works for the occasion.",
+    "If they ask a general fashion question (colors, dress codes, shoe pairings, wardrobe advice), answer it directly and concisely.",
+    "",
+    "User's Private Closet:",
+    closetList,
+  ].join("\n");
+
+  if (provider === "gemini") {
+    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text }] }],
+      }),
+    });
+    if (!res.ok) throw new Error(`Gemini API ${res.status}`);
+    const data = await res.json();
+    const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (!reply) throw new Error("Empty Gemini response");
+    return reply;
+  }
+
+  if (provider === "openai") {
+    const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: text },
+        ],
+      }),
+    });
+    if (!res.ok) throw new Error(`OpenAI API ${res.status}`);
+    const data = await res.json();
+    const reply = data?.choices?.[0]?.message?.content?.trim();
+    if (!reply) throw new Error("Empty OpenAI response");
+    return reply;
+  }
+
+  return null;
+}
+
+export async function runStylistAgent({ text, userItems, recommendForOccasion }) {
+  const geminiKey = process.env.GEMINI_API_KEY;
+  const openaiKey = process.env.OPENAI_API_KEY;
+
+  if (geminiKey || openaiKey) {
+    try {
+      const provider = geminiKey ? "gemini" : "openai";
+      const apiKey = geminiKey || openaiKey;
+      const llmReply = await callExternalLLM({ text, userItems, apiKey, provider });
+      if (llmReply) {
+        return { ok: true, reply: llmReply, via: provider };
+      }
+    } catch {
+      // Fall back to local NLU stylist if external LLM fails or is unreachable
+    }
+  }
+
+  // 1. Check if the user is asking how to style a specific item in their closet
+  const mentionedItem = findMentionedClosetItem(text, userItems);
+  if (mentionedItem && /(how|pair|style|wear with|go with|match)/i.test(text)) {
+    const others = userItems.filter((i) => i.id !== mentionedItem.id && i.category !== mentionedItem.category);
+    if (others.length > 0) {
+      const topPick = others.slice(0, 3).map((i) => i.label).join(", ");
+      return {
+        ok: true,
+        reply: `To style your ${mentionedItem.label}, pair it with ${topPick}. Those balance the texture and color of the ${mentionedItem.category} so the whole look feels effortless.`,
+      };
+    }
+  }
+
+  // 2. Check general fashion questions (color matching, shoe advice, closet gaps, greetings)
+  const generalAnswer = answerGeneralFashionQuestion(text, userItems);
+  if (generalAnswer) {
+    return { ok: true, reply: generalAnswer };
+  }
+
+  // 3. Free-form occasion detection (handles typos like "friends burthday", arbitrary events, etc.)
+  const occasion = inferOccasionFromText(text);
+  if (occasion) {
+    return recommendForOccasion(occasion);
+  }
+
+  // 4. General fashion fallback (never forces preset inputs)
+  return {
+    ok: true,
+    reply:
+      "I'm here for any fashion question—tell me what you're dressing for (even something specific like a friend's birthday, rooftop drinks, or a rainy commute), ask what goes with a piece you own, or send a clothing photo to save it to your closet.",
+  };
+}
