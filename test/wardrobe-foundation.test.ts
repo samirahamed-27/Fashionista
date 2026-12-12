@@ -20,10 +20,19 @@ import {
 } from "../src/media/cutout-processor.js";
 import { ingestClosetPhoto } from "../src/pipeline/ingest-closet-photo.js";
 import {
+  BreezeContextClient,
+  type BreezeExternalContext,
+} from "../src/services/breeze-client.js";
+import {
+  buildEnrichedBreezeReply,
+  createFeatureSafeBreezeAdapter,
+} from "../src/services/breeze-bridge.js";
+import {
   CARD_HEIGHT,
   CARD_WIDTH,
   SharpOutfitCardComposer,
 } from "../src/services/outfit-card.js";
+import { StylistEnrichmentService } from "../src/services/stylist-enrichment.js";
 import { handleStylistMessage } from "../src/services/stylist-turn.js";
 import {
   OpenMeteoWeatherProvider,
@@ -662,7 +671,7 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
                         dress: null,
                         accessory: null,
                       },
-                      stylistLines: [
+                      suggestedLines: [
                         "Navy linen meets charcoal trousers for 17C SF air.",
                         "White sneakers keep the silhouette sharp yet relaxed.",
                       ],
@@ -818,5 +827,252 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     });
     assert.equal(remainingCandidates.length, 1);
     assert.match(remainingCandidates[0]!.metadata.sub_type, /sneakers/);
+  });
+
+  it("fetches optional breeze context read-only, exposes POST /api/stylist/enrich, and preserves breeze replies cleanly", async () => {
+    // 1. Unset BREEZE_API_URL -> graceful null
+    const unsetClient = new BreezeContextClient({ baseUrl: "" });
+    assert.equal(unsetClient.isConfigured(), false);
+    assert.equal(
+      await unsetClient.fetchContext({
+        userHash: "u_0123456789abcdef01234567",
+        text: "dinner",
+      }),
+      null,
+    );
+
+    // 2. Unreachable / slow BREEZE_API_URL -> graceful null without throwing
+    const unreachableClient = new BreezeContextClient({
+      baseUrl: "https://breeze.example.internal",
+      timeoutMs: 20,
+      fetchImpl: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+    });
+    assert.equal(
+      await unreachableClient.fetchContext({
+        userHash: "u_0123456789abcdef01234567",
+        text: "dinner",
+      }),
+      null,
+    );
+
+    // 3. Configured breeze API -> read-only GET with Bearer token, flows into /api/stylist/enrich
+    const breezeRequests: Array<{ url: string; method?: string; auth?: string }> = [];
+    const liveBreezeClient = new BreezeContextClient({
+      baseUrl: "https://breeze.example.internal",
+      apiKey: "breeze_test_key",
+      fetchImpl: async (url, init) => {
+        breezeRequests.push({
+          url: String(url),
+          method: init?.method,
+          auth: (init?.headers as Record<string, string> | undefined)?.Authorization,
+        });
+        return new Response(
+          JSON.stringify({
+            context: {
+              preferredCity: "Seattle",
+              stylePreferences: ["minimalist", "layered"],
+              replyHint: "keep it smart-casual",
+            } satisfies BreezeExternalContext,
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "fashionista-breeze-"));
+    tempDirs.push(tmpDir);
+
+    const storage = new LocalStorageProvider({
+      baseDir: tmpDir,
+      publicBaseUrl: "http://localhost:3000/cutouts",
+    });
+    const cutoutProcessor = new SharpCutoutProcessor({ storage });
+    const repo = new InMemoryClosetRepository();
+    const userHash = hashUserId("+14155550101", "breeze-secret");
+
+    const topCutout = await storage.uploadCutout(
+      await createTransparentGarmentPng("#1e3a8a"),
+      `${userHash}/top.png`,
+    );
+    await repo.insertItemsTransactionally([
+      {
+        userHash,
+        sourceImageUrl: topCutout,
+        cutoutImageUrl: topCutout,
+        category: "top",
+        formality: 3,
+        weatherTags: ["mild", "rain"],
+        metadata: {
+          sub_type: "merino knit polo",
+          colors: ["navy"],
+          pattern: "solid",
+          fabric: "merino wool",
+          style_tags: ["minimalist", "smart-casual"],
+          bbox: [0.1, 0.1, 0.5, 0.9],
+        },
+        searchText: "top: merino knit polo",
+        embedding: makeDeterministicVector(10, 1536),
+      },
+    ]);
+
+    let capturedExternalContext: unknown = null;
+    const mockOpenAI = {
+      chat: {
+        completions: {
+          create: async (params: { messages: Array<{ role: string; content: string }> }) => {
+            const userPayload = JSON.parse(params.messages[1]!.content) as {
+              externalContext: unknown;
+            };
+            capturedExternalContext = userPayload.externalContext;
+            const topId = repo.items[0]!.id;
+            return {
+              model: "mock-stylist-model",
+              usage: { completion_tokens: 70 },
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      selectedIds: {
+                        top: topId,
+                        bottom: null,
+                        dress: null,
+                        shoes: null,
+                        outerwear: null,
+                        accessory: null,
+                      },
+                      suggestedLines: [
+                        "Merino knit polo fits Seattle's 15C drizzle nicely.",
+                        "Minimalist drape keeps dinner effortless.",
+                      ],
+                      swapOptions: [],
+                      missingPiece: "water-resistant chelsea boots",
+                    }),
+                  },
+                },
+              ],
+            };
+          },
+        },
+      },
+      embeddings: {
+        create: async () => ({
+          model: "Qwen/Qwen3-Embedding-8B",
+          usage: { total_tokens: 12 },
+          data: [{ embedding: makeDeterministicVector(10, 1536) }],
+        }),
+      },
+    } as unknown as OpenAICompatibleClient;
+
+    const visionTagger = new NebiusVisionTagger({
+      client: mockOpenAI,
+      model: "mock-vision-model",
+    });
+    const embeddingProvider = new NebiusEmbeddingProvider({
+      client: mockOpenAI,
+      model: "Qwen/Qwen3-Embedding-8B",
+      dimensions: 1536,
+    });
+    const outfitPlanner = new NebiusOutfitPlanner({
+      client: mockOpenAI,
+      model: "mock-stylist-model",
+      embeddingProvider,
+      closetRepository: repo,
+      weatherProvider: {
+        getWeatherContext: async (city) => ({
+          city,
+          tempC: 15,
+          feelsLikeC: 14,
+          precipProb: 55,
+          conditionLabel: "Light drizzle",
+          weatherTag: "rain",
+        }),
+      },
+    });
+    const outfitCardComposer = new SharpOutfitCardComposer({
+      storage,
+      localCutoutsDir: tmpDir,
+      localPublicBaseUrl: "http://localhost:3000/cutouts",
+    });
+
+    const app = createWardrobeApp({
+      visionTagger,
+      cutoutProcessor,
+      embeddingProvider,
+      closetRepository: repo,
+      outfitPlanner,
+      outfitCardComposer,
+      breezeClient: liveBreezeClient,
+      localCutoutsDir: tmpDir,
+    });
+
+    const enrichRes = await app.request("/api/stylist/enrich", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userHash,
+        text: "coffee and dinner",
+      }),
+    });
+
+    assert.equal(enrichRes.status, 200);
+    const enrichData = (await enrichRes.json()) as {
+      ok: boolean;
+      mode: string;
+      breezeContextUsed: boolean;
+      cardImageUrl?: string;
+      weatherContext: { city?: string };
+      suggestedLines: [string, string];
+      suggestedStylistLines: [string, string];
+    };
+
+    assert.equal(enrichData.ok, true);
+    assert.equal(enrichData.mode, "outfit_recommendation");
+    assert.equal(enrichData.breezeContextUsed, true);
+    assert.equal(enrichData.weatherContext.city, "Seattle");
+    assert.equal(breezeRequests[0]?.method, "GET");
+    assert.equal(breezeRequests[0]?.auth, "Bearer breeze_test_key");
+    assert.deepEqual((capturedExternalContext as BreezeExternalContext).preferredCity, "Seattle");
+    assert.ok(enrichData.cardImageUrl?.endsWith(".png"));
+    assert.equal(enrichData.suggestedLines.length, 2);
+    assert.deepEqual(enrichData.suggestedStylistLines, enrichData.suggestedLines);
+
+    // 4. Feature-safe adapter preserves breeze's reply text verbatim and attaches MMS card
+    const enrichmentSvc = new StylistEnrichmentService({
+      visionTagger,
+      cutoutProcessor,
+      embeddingProvider,
+      closetRepository: repo,
+      outfitPlanner,
+      outfitCardComposer,
+      breezeClient: liveBreezeClient,
+    });
+
+    const adapter = createFeatureSafeBreezeAdapter({
+      enabled: true,
+      enrichFn: (args) => enrichmentSvc.enrichTurn(args),
+    });
+
+    const adapted = await adapter({
+      userHash,
+      inboundText: "coffee and dinner",
+      generateBreezeReply: async () => ({
+        reply: "Samir's custom reply text stays intact!",
+      }),
+    });
+
+    assert.equal(adapted.replyText, "Samir's custom reply text stays intact!");
+    assert.equal(adapted.parts[0]?.type, "text");
+    assert.equal(adapted.parts[1]?.type, "media");
+    assert.ok(adapted.cardImageUrl?.endsWith(".png"));
+
+    // Disabled or throwing adapter still preserves breeze's reply without failing
+    const disabledEnvelope = buildEnrichedBreezeReply({
+      breezeReplyText: "Fallback breeze reply",
+      enrichment: null,
+    });
+    assert.equal(disabledEnvelope.replyText, "Fallback breeze reply");
+    assert.equal(disabledEnvelope.parts.length, 1);
   });
 });

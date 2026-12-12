@@ -85,7 +85,7 @@ async function main() {
 
     console.log("Outfit log ID:", outfit.data.outfitLogId);
     console.log("Selected items:", outfit.data.selectedItems.map((i) => `${i.category}:${i.metadata.sub_type}`));
-    console.log("Stylist lines:", outfit.data.selection.stylistLines);
+    console.log("Stylist lines:", outfit.data.selection.suggestedLines);
     console.log("Swap options:", outfit.data.selection.swapOptions);
     console.log("Missing piece:", outfit.data.selection.missingPiece);
     console.log("LLM telemetry:", outfit.telemetry);

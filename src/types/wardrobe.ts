@@ -252,7 +252,7 @@ export const OutfitSelectionSchema = z.object({
     outerwear: z.string().uuid().nullable().optional(),
     accessory: z.string().uuid().nullable().optional(),
   }),
-  stylistLines: z.tuple([z.string().trim().min(1), z.string().trim().min(1)]),
+  suggestedLines: z.tuple([z.string().trim().min(1), z.string().trim().min(1)]),
   swapOptions: z.array(SwapOptionSchema).max(2),
   missingPiece: z.string().nullable().optional(),
 });
@@ -263,6 +263,7 @@ export interface RecommendOutfitInput {
   userHash: string;
   occasionText: string;
   defaultCity?: string;
+  externalContext?: Record<string, unknown> | null;
   weatherContext?: WeatherContext;
   formalityRange?: [number, number];
   excludeRecentlyWornDays?: number;

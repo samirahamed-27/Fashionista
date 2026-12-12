@@ -6,6 +6,7 @@ import { loadStorageConfig } from "../config/env.js";
 import { PgClosetRepository } from "../db/closet-repository.js";
 import { createPgPool } from "../db/pool.js";
 import { SharpCutoutProcessor } from "../media/cutout-processor.js";
+import { BreezeContextClient } from "../services/breeze-client.js";
 import { SharpOutfitCardComposer } from "../services/outfit-card.js";
 import { OpenMeteoWeatherProvider } from "../services/weather.js";
 import { createStorageProvider } from "../storage/storage-provider.js";
@@ -20,6 +21,7 @@ const embeddingProvider = new NebiusEmbeddingProvider();
 const cutoutProcessor = new SharpCutoutProcessor({ storage });
 const closetRepository = new PgClosetRepository(pool);
 const weatherProvider = new OpenMeteoWeatherProvider();
+const breezeClient = new BreezeContextClient();
 const outfitPlanner = new NebiusOutfitPlanner({
   embeddingProvider,
   closetRepository,
@@ -39,6 +41,7 @@ const app = createWardrobeApp({
   closetRepository,
   outfitPlanner,
   outfitCardComposer,
+  breezeClient,
   localCutoutsDir: storageConfig.provider === "local" ? storageConfig.localDir : undefined,
 });
 

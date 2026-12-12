@@ -106,7 +106,7 @@ export function clampStylistLines(
 export const OUTFIT_SELECTION_JSON_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["selectedIds", "stylistLines", "swapOptions", "missingPiece"],
+  required: ["selectedIds", "suggestedLines", "swapOptions", "missingPiece"],
   properties: {
     selectedIds: {
       type: "object",
@@ -120,7 +120,7 @@ export const OUTFIT_SELECTION_JSON_SCHEMA = {
         accessory: { type: ["string", "null"] },
       },
     },
-    stylistLines: {
+    suggestedLines: {
       type: "array",
       minItems: 2,
       maxItems: 2,
@@ -225,7 +225,7 @@ function sanitizeSelectionAgainstCandidates(
   return {
     selection: {
       selectedIds,
-      stylistLines: clampStylistLines(rawSelection.stylistLines, 140),
+      suggestedLines: clampStylistLines(rawSelection.suggestedLines, 140),
       swapOptions: validSwaps,
       missingPiece: rawSelection.missingPiece ?? null,
     },
@@ -268,9 +268,13 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
     input: RecommendOutfitInput,
   ): Promise<NebiusResult<OutfitRecommendationResult>> {
     const userHash = UserHashSchema.parse(input.userHash);
+    const contextCity =
+      typeof input.externalContext?.preferredCity === "string"
+        ? input.externalContext.preferredCity
+        : undefined;
     const parsedOccasion = extractOccasionAndCity(
       input.occasionText,
-      input.defaultCity,
+      input.defaultCity ?? contextCity,
     );
 
     const weatherContext: WeatherContext =
@@ -321,7 +325,7 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
           outerwear: null,
           accessory: null,
         },
-        stylistLines: [
+        suggestedLines: [
           "No fresh wardrobe items matched this weather and occasion.",
           "Text a photo of a top, bottom, or shoes to add pieces.",
         ],
@@ -405,7 +409,7 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
                 "You are Fashionista, a crisp, editorial personal stylist.",
                 "Select ONE cohesive outfit strictly from the candidate UUIDs provided (top + bottom + shoes + optional outerwear, or dress + shoes + optional outerwear).",
                 "NEVER invent item IDs. Use exact UUIDs from the candidate list, or null.",
-                "Return `stylistLines`: 2 short strings (max 140 chars TOTAL combined) referencing the actual weather and why these pieces work.",
+                "Return `suggestedLines`: 2 short strings (max 140 chars TOTAL combined) referencing the actual weather and why these pieces work.",
                 "Return `swapOptions`: up to 2 real alternative candidate items (`key`: '1'|'2', `slot`: 'shoes'|'top'|'bottom'|'outerwear', `itemId`, `label`).",
                 "Return `missingPiece`: optional short suggestion if a key wardrobe piece is missing, else null.",
               ].join(" "),
@@ -415,6 +419,7 @@ export class NebiusOutfitPlanner implements OutfitPlanner {
               content: JSON.stringify({
                 occasion: input.occasionText,
                 weather: weatherContext,
+                externalContext: input.externalContext ?? null,
                 candidatesByCategory: groupedSummary,
               }),
             },

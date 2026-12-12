@@ -4,7 +4,9 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { hashUserId } from "../config/env.js";
 import { ingestClosetPhoto } from "../pipeline/ingest-closet-photo.js";
+import type { BreezeContextProvider } from "../services/breeze-client.js";
 import type { OutfitCardComposer } from "../services/outfit-card.js";
+import { StylistEnrichmentService } from "../services/stylist-enrichment.js";
 import { handleStylistMessage } from "../services/stylist-turn.js";
 import {
   UserHashSchema,
@@ -36,6 +38,7 @@ const RecommendBodySchema = z
     userHash: UserHashSchema.optional(),
     occasionText: z.string().trim().min(1),
     defaultCity: z.string().trim().min(1).optional(),
+    externalContext: z.record(z.string(), z.unknown()).optional(),
     weatherContext: z
       .object({
         city: z.string().optional(),
@@ -64,6 +67,7 @@ const StylistTurnBodySchema = z
     text: z.string().default(""),
     imageUrls: z.array(z.string().url()).optional(),
     defaultCity: z.string().trim().min(1).optional(),
+    externalContext: z.record(z.string(), z.unknown()).optional(),
   })
   .refine((d) => Boolean(d.senderId || d.userHash), {
     message: "Provide either senderId or userHash",
@@ -76,6 +80,7 @@ export interface WardrobeAppDeps {
   closetRepository: ClosetRepository;
   outfitPlanner: OutfitPlanner;
   outfitCardComposer?: OutfitCardComposer;
+  breezeClient?: BreezeContextProvider;
   localCutoutsDir?: string;
 }
 
@@ -127,6 +132,7 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
       userHash,
       occasionText,
       defaultCity,
+      externalContext,
       weatherContext,
       formalityRange,
       excludeRecentlyWornDays,
@@ -137,6 +143,7 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
       userHash: resolvedHash,
       occasionText,
       defaultCity,
+      externalContext,
       weatherContext,
       formalityRange,
       excludeRecentlyWornDays,
@@ -147,6 +154,44 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
 
   if (deps.outfitCardComposer) {
     const cardComposer = deps.outfitCardComposer;
+    const enrichmentService = new StylistEnrichmentService({
+      visionTagger: deps.visionTagger,
+      cutoutProcessor: deps.cutoutProcessor,
+      embeddingProvider: deps.embeddingProvider,
+      closetRepository: deps.closetRepository,
+      outfitPlanner: deps.outfitPlanner,
+      outfitCardComposer: cardComposer,
+      breezeClient: deps.breezeClient,
+    });
+
+    app.post("/api/stylist/enrich", async (c) => {
+      const json = await c.req.json().catch(() => null);
+      const parsed = StylistTurnBodySchema.safeParse(json);
+      if (!parsed.success) {
+        return c.json({ ok: false, error: parsed.error.flatten() }, 400);
+      }
+
+      const {
+        senderId,
+        userHash,
+        text,
+        imageUrls,
+        defaultCity,
+        externalContext,
+      } = parsed.data;
+      const resolvedHash = userHash ?? hashUserId(senderId!);
+
+      const enrichment = await enrichmentService.enrichTurn({
+        userHash: resolvedHash,
+        text,
+        imageUrls,
+        defaultCity,
+        externalContext: externalContext ?? undefined,
+      });
+
+      return c.json({ ok: true, ...enrichment });
+    });
+
     app.post("/v1/stylist/turn", async (c) => {
       const json = await c.req.json().catch(() => null);
       const parsed = StylistTurnBodySchema.safeParse(json);
@@ -171,6 +216,7 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
           closetRepository: deps.closetRepository,
           outfitPlanner: deps.outfitPlanner,
           outfitCardComposer: cardComposer,
+          breezeClient: deps.breezeClient,
         },
       );
 

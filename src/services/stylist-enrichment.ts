@@ -1,0 +1,375 @@
+import { toSelectedSnapshot } from "../ai/outfit-planner.js";
+import { ingestClosetPhoto } from "../pipeline/ingest-closet-photo.js";
+import {
+  UserHashSchema,
+  type ClosetItemRecord,
+  type ClosetRepository,
+  type CutoutProcessor,
+  type EmbeddingProvider,
+  type NebiusTelemetry,
+  type OutfitPlanner,
+  type SelectedOutfitItemSnapshot,
+  type SwapOption,
+  type VisionTagger,
+  type WeatherContext,
+} from "../types/wardrobe.js";
+import {
+  BreezeContextClient,
+  type BreezeContextProvider,
+  type BreezeExternalContext,
+} from "./breeze-client.js";
+import type { OutfitCardComposer } from "./outfit-card.js";
+
+export interface EnrichStylistInput {
+  userHash: string;
+  text: string;
+  imageUrls?: string[];
+  defaultCity?: string;
+  externalContext?: BreezeExternalContext | null;
+}
+
+export interface EnrichmentTelemetry {
+  renderMs?: number;
+  llm?: NebiusTelemetry;
+  embed?: NebiusTelemetry;
+  vision?: NebiusTelemetry[];
+}
+
+export type StylistEnrichmentResult =
+  | {
+      mode: "closet_ingested";
+      taggedItems: ClosetItemRecord[];
+      suggestedText: string;
+      telemetry: EnrichmentTelemetry;
+    }
+  | {
+      mode: "instant_swap";
+      outfitLogId?: string;
+      cardImageUrl?: string;
+      swappedLabel?: string;
+      selectedItems: SelectedOutfitItemSnapshot[];
+      swapOptions: SwapOption[];
+      suggestedText: string;
+      telemetry: EnrichmentTelemetry;
+    }
+  | {
+      mode: "wear_locked";
+      outfitLogId?: string;
+      suggestedText: string;
+      telemetry: EnrichmentTelemetry;
+    }
+  | {
+      mode: "outfit_recommendation";
+      outfitLogId: string;
+      cardImageUrl?: string;
+      weatherContext: WeatherContext;
+      selectedItems: SelectedOutfitItemSnapshot[];
+      swapOptions: SwapOption[];
+      suggestedLines: [string, string];
+      suggestedStylistLines: [string, string];
+      missingPiece: string | null;
+      breezeContextUsed: boolean;
+      suggestedText: string;
+      telemetry: EnrichmentTelemetry;
+    };
+
+export interface StylistEnrichmentDeps {
+  visionTagger: VisionTagger;
+  cutoutProcessor: CutoutProcessor;
+  embeddingProvider: EmbeddingProvider;
+  closetRepository: ClosetRepository;
+  outfitPlanner: OutfitPlanner;
+  outfitCardComposer: OutfitCardComposer;
+  breezeClient?: BreezeContextProvider;
+  fetchImpl?: typeof fetch;
+}
+
+function formatIngestSummary(items: ClosetItemRecord[]): string {
+  const labels = items.map((item) => {
+    const color = item.metadata.colors[0] ? `${item.metadata.colors[0]} ` : "";
+    return `${color}${item.metadata.sub_type} (${item.category})`;
+  });
+  return `Saved ${items.length} item${items.length === 1 ? "" : "s"} to your private closet: ${labels.join(", ")}. Text an occasion anytime for an outfit!`;
+}
+
+function formatSuggestedOutfitText(params: {
+  suggestedLines: [string, string];
+  swapOptions: SwapOption[];
+  missingPiece?: string | null;
+}): string {
+  const [line1, line2] = params.suggestedLines;
+  const swap1 = params.swapOptions.find((s) => s.key === "1");
+  const swap2 = params.swapOptions.find((s) => s.key === "2");
+
+  const swapParts: string[] = [];
+  if (swap1) swapParts.push(`Reply 1 for ${swap1.label}`);
+  if (swap2) swapParts.push(`2 for ${swap2.label}`);
+
+  const lines = [line1, line2];
+  if (swapParts.length > 0) {
+    lines.push(swapParts.join(" · "));
+  } else {
+    lines.push("Reply WEAR to lock it in.");
+  }
+
+  if (params.missingPiece) {
+    lines.push(`Tip: ${params.missingPiece}`);
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Non-destructive stylist enrichment module.
+ * Reads optional breeze context without mutating breeze's data, and produces
+ * flat-lay card URLs + structured styling enrichment for breeze's reply layer.
+ */
+export class StylistEnrichmentService {
+  private readonly deps: StylistEnrichmentDeps;
+  private readonly breezeClient: BreezeContextProvider;
+
+  constructor(deps: StylistEnrichmentDeps) {
+    this.deps = deps;
+    this.breezeClient = deps.breezeClient ?? new BreezeContextClient();
+  }
+
+  async enrichTurn(input: EnrichStylistInput): Promise<StylistEnrichmentResult> {
+    const userHash = UserHashSchema.parse(input.userHash);
+    const trimmed = String(input.text || "").trim();
+    const imageUrls = (input.imageUrls ?? []).filter((u) => Boolean(u && u.trim()));
+
+    // 1. Photo ingestion
+    if (imageUrls.length > 0) {
+      const taggedItems: ClosetItemRecord[] = [];
+      const visionTelemetries: NebiusTelemetry[] = [];
+
+      for (const imageUrl of imageUrls) {
+        const result = await ingestClosetPhoto(
+          {
+            userHash,
+            imageUrl,
+            fetchImpl: this.deps.fetchImpl,
+          },
+          {
+            visionTagger: this.deps.visionTagger,
+            cutoutProcessor: this.deps.cutoutProcessor,
+            embeddingProvider: this.deps.embeddingProvider,
+            closetRepository: this.deps.closetRepository,
+          },
+        );
+        taggedItems.push(...result.items);
+        visionTelemetries.push(result.telemetry.vision);
+      }
+
+      return {
+        mode: "closet_ingested",
+        taggedItems,
+        suggestedText: formatIngestSummary(taggedItems),
+        telemetry: {
+          vision: visionTelemetries,
+        },
+      };
+    }
+
+    // 2. Instant quick-swap ("1" or "2") — zero LLM call
+    if (/^[12]$/.test(trimmed)) {
+      const swapKey = trimmed as "1" | "2";
+      const latest = await this.deps.closetRepository.getLatestOutfitLog(userHash);
+      if (!latest || latest.selectedItems.length === 0) {
+        return {
+          mode: "instant_swap",
+          selectedItems: [],
+          swapOptions: [],
+          suggestedText:
+            "I don't have a recent outfit to swap yet. Tell me where you're headed first!",
+          telemetry: {},
+        };
+      }
+
+      const chosenSwap = latest.swapOptions.find((opt) => opt.key === swapKey);
+      if (!chosenSwap) {
+        return {
+          mode: "instant_swap",
+          outfitLogId: latest.id,
+          selectedItems: latest.selectedItems,
+          swapOptions: latest.swapOptions,
+          suggestedText: `Option ${swapKey} isn't available for this outfit. Reply WEAR to lock it in or text a new occasion.`,
+          telemetry: {},
+        };
+      }
+
+      const [replacementRecord] = await this.deps.closetRepository.getItemsByIds(userHash, [
+        chosenSwap.itemId,
+      ]);
+      if (!replacementRecord) {
+        return {
+          mode: "instant_swap",
+          outfitLogId: latest.id,
+          selectedItems: latest.selectedItems,
+          swapOptions: latest.swapOptions,
+          suggestedText:
+            "That swap piece is no longer in your closet. Text an occasion for a fresh look!",
+          telemetry: {},
+        };
+      }
+
+      const replacementSnapshot = toSelectedSnapshot({
+        ...replacementRecord,
+        distance: 0,
+      });
+
+      const previousInSlot = latest.selectedItems.find(
+        (item) => item.category === chosenSwap.slot,
+      );
+
+      const updatedSelected: SelectedOutfitItemSnapshot[] = previousInSlot
+        ? latest.selectedItems.map((item) =>
+            item.id === previousInSlot.id ? replacementSnapshot : item,
+          )
+        : [...latest.selectedItems, replacementSnapshot];
+
+      const updatedSwapOptions: SwapOption[] = latest.swapOptions.map((opt) => {
+        if (opt.key !== swapKey || !previousInSlot) return opt;
+        const color = previousInSlot.colors[0] ? `${previousInSlot.colors[0]} ` : "";
+        return {
+          key: swapKey,
+          slot: chosenSwap.slot,
+          itemId: previousInSlot.id,
+          label: `${color}${previousInSlot.sub_type}`.trim(),
+        };
+      });
+
+      const card = await this.deps.outfitCardComposer.composeOutfitCard({
+        userHash,
+        outfitLogId: latest.id,
+        occasionText: latest.occasionText,
+        weatherContext: latest.weatherContext,
+        selectedItems: updatedSelected,
+        swapOptions: updatedSwapOptions,
+        variantSuffix: `swap${swapKey}-${Date.now()}`,
+      });
+
+      await this.deps.closetRepository.updateOutfitLogSwap({
+        outfitLogId: latest.id,
+        userHash,
+        itemIds: updatedSelected.map((i) => i.id),
+        selectedItems: updatedSelected,
+        swapOptions: updatedSwapOptions,
+        cardImageUrl: card.cardImageUrl,
+      });
+
+      return {
+        mode: "instant_swap",
+        outfitLogId: latest.id,
+        cardImageUrl: card.cardImageUrl,
+        swappedLabel: chosenSwap.label,
+        selectedItems: updatedSelected,
+        swapOptions: updatedSwapOptions,
+        suggestedText: `Swapped to ${chosenSwap.label}. Reply WEAR to lock it in.`,
+        telemetry: {
+          renderMs: card.renderMs,
+        },
+      };
+    }
+
+    // 3. Wear lock-in ("wear" / "wearing" / "lock")
+    if (/^(wear|wearing|lock)$/i.test(trimmed)) {
+      const latest = await this.deps.closetRepository.getLatestOutfitLog(userHash);
+      if (!latest || latest.itemIds.length === 0) {
+        return {
+          mode: "wear_locked",
+          suggestedText: "No active outfit to lock in yet. Tell me your occasion first!",
+          telemetry: {},
+        };
+      }
+
+      await this.deps.closetRepository.markOutfitWorn({
+        outfitLogId: latest.id,
+        userHash,
+        itemIds: latest.itemIds,
+      });
+
+      return {
+        mode: "wear_locked",
+        outfitLogId: latest.id,
+        suggestedText: "Locked in. I'll rotate these out for the next couple days.",
+        telemetry: {},
+      };
+    }
+
+    // 4. Occasion query -> optional read-only breeze context + weather + planner + card
+    const fetchedExternalContext =
+      input.externalContext !== undefined
+        ? input.externalContext
+        : await this.breezeClient.fetchContext({
+            userHash,
+            text: trimmed,
+          });
+
+    const rec = await this.deps.outfitPlanner.recommendOutfit({
+      userHash,
+      occasionText: trimmed || "everyday smart casual",
+      defaultCity: input.defaultCity,
+      externalContext: fetchedExternalContext ?? null,
+    });
+
+    const snapshots = rec.data.selectedItems.map(toSelectedSnapshot);
+
+    if (snapshots.length === 0) {
+      return {
+        mode: "outfit_recommendation",
+        outfitLogId: rec.data.outfitLogId,
+        weatherContext: rec.data.weatherContext,
+        selectedItems: [],
+        swapOptions: [],
+        suggestedLines: rec.data.selection.suggestedLines,
+        suggestedStylistLines: rec.data.selection.suggestedLines,
+        missingPiece: rec.data.selection.missingPiece ?? null,
+        breezeContextUsed: Boolean(fetchedExternalContext),
+        suggestedText: `${rec.data.selection.suggestedLines[0]}\n${rec.data.selection.suggestedLines[1]}`,
+        telemetry: {
+          llm: rec.telemetry,
+          embed: rec.data.embedTelemetry,
+        },
+      };
+    }
+
+    const card = await this.deps.outfitCardComposer.composeOutfitCard({
+      userHash,
+      outfitLogId: rec.data.outfitLogId,
+      occasionText: rec.data.occasionText,
+      weatherContext: rec.data.weatherContext,
+      selectedItems: snapshots,
+      swapOptions: rec.data.selection.swapOptions,
+    });
+
+    await this.deps.closetRepository.updateOutfitCardUrl(
+      rec.data.outfitLogId,
+      userHash,
+      card.cardImageUrl,
+    );
+
+    return {
+      mode: "outfit_recommendation",
+      outfitLogId: rec.data.outfitLogId,
+      cardImageUrl: card.cardImageUrl,
+      weatherContext: rec.data.weatherContext,
+      selectedItems: snapshots,
+      swapOptions: rec.data.selection.swapOptions,
+      suggestedLines: rec.data.selection.suggestedLines,
+      suggestedStylistLines: rec.data.selection.suggestedLines,
+      missingPiece: rec.data.selection.missingPiece ?? null,
+      breezeContextUsed: Boolean(fetchedExternalContext),
+      suggestedText: formatSuggestedOutfitText({
+        suggestedLines: rec.data.selection.suggestedLines,
+        swapOptions: rec.data.selection.swapOptions,
+        missingPiece: rec.data.selection.missingPiece,
+      }),
+      telemetry: {
+        llm: rec.telemetry,
+        embed: rec.data.embedTelemetry,
+        renderMs: card.renderMs,
+      },
+    };
+  }
+}
