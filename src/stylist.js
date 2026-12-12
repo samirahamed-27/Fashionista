@@ -236,7 +236,19 @@ export async function runStylistAgent({ text, userItems, recommendForOccasion })
       const apiKey = geminiKey || openaiKey;
       const llmReply = await callExternalLLM({ text, userItems, apiKey, provider });
       if (llmReply) {
-        return { ok: true, reply: llmReply, via: provider };
+        const lowerReply = llmReply.toLowerCase();
+        const matchedItems = (userItems || []).filter((item) => {
+          const clean = item.label.replace(/\[SIMULATED SAMPLE\]\s*/i, "").toLowerCase();
+          return lowerReply.includes(clean) || clean.split(/\s+/).filter((w) => w.length > 3).some((w) => lowerReply.includes(w));
+        });
+        const looksLikeOutfit = matchedItems.length > 0 || /(wear|outfit|pair|look|style|blazer|shirt|dress|shoes)/i.test(llmReply);
+        return {
+          ok: true,
+          reply: llmReply,
+          via: provider,
+          items: looksLikeOutfit ? (matchedItems.length > 0 ? matchedItems : userItems.slice(0, 4)) : [],
+          occasionLabel: text,
+        };
       }
     } catch {
       // Fall back to local NLU stylist if external LLM fails or is unreachable

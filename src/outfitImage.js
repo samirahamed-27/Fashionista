@@ -76,37 +76,40 @@ export async function generateOutfitImage({
   const itemDescriptions = items.map((i) => i.label || i).join(", ");
   const prompt = `Create a clean, editorial flat-lay fashion lookbook photograph on a soft neutral background for a ${occasion || "casual"} outfit featuring only these items: ${itemDescriptions}. No text, no watermarks, high-resolution studio lighting.`;
 
-  const model = process.env.GEMINI_IMAGE_MODEL || "gemini-2.0-flash-exp-image-generation";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+  const models = process.env.GEMINI_IMAGE_MODEL
+    ? [process.env.GEMINI_IMAGE_MODEL]
+    : ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"];
 
-  try {
-    const res = await fetchImpl(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseModalities: ["TEXT", "IMAGE"] },
-      }),
-      signal: AbortSignal.timeout(6500),
-    });
+  for (const model of models) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
 
-    if (!res.ok) {
-      return buildFallbackSvg({ occasion, items });
+    try {
+      const res = await fetchImpl(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseModalities: ["TEXT", "IMAGE"] },
+        }),
+        signal: AbortSignal.timeout(6500),
+      });
+
+      if (!res.ok) continue;
+
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find((p) => p.inlineData?.data && p.inlineData?.mimeType);
+      if (imgPart) {
+        return {
+          buffer: Buffer.from(imgPart.inlineData.data, "base64"),
+          mimeType: imgPart.inlineData.mimeType,
+          simulated: false,
+        };
+      }
+    } catch {
+      // Try next model or fall back to SVG card
     }
-
-    const data = await res.json();
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const imgPart = parts.find((p) => p.inlineData?.data && p.inlineData?.mimeType);
-    if (!imgPart) {
-      return buildFallbackSvg({ occasion, items });
-    }
-
-    return {
-      buffer: Buffer.from(imgPart.inlineData.data, "base64"),
-      mimeType: imgPart.inlineData.mimeType,
-      simulated: false,
-    };
-  } catch {
-    return buildFallbackSvg({ occasion, items });
   }
+
+  return buildFallbackSvg({ occasion, items });
 }
