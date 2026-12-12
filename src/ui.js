@@ -97,7 +97,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     }
 
     async function refreshTurns() {
-      const res = await fetch("/api/turns");
+      const res = await fetch("/api/turns?chatId=" + encodeURIComponent(sessionId));
       const data = await res.json();
       const list = document.getElementById("turns-list");
       if (!data.turns || data.turns.length === 0) {

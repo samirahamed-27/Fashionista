@@ -65,7 +65,9 @@ export function createApp(config = {}) {
     }
 
     if (req.method === "GET" && url.pathname === "/api/turns") {
-      sendJson(res, 200, { turns: turns.list() });
+      const chatId = url.searchParams.get("chatId");
+      const userId = chatId ? hashPersonId(chatId, hashSecret) : null;
+      sendJson(res, 200, { turns: turns.list(userId) });
       return;
     }
 
@@ -89,8 +91,8 @@ export function createApp(config = {}) {
       const attachments = Array.isArray(body.attachments) ? body.attachments : [];
       const outcome = await closet.handleMessage({ userId, text, attachments });
 
-      turns.record({ role: "user", text, channel: "web", simulated: true });
-      turns.record({ role: "assistant", text: outcome.reply, channel: "web", simulated: true });
+      turns.record({ userId, role: "user", text, channel: "web", simulated: true });
+      turns.record({ userId, role: "assistant", text: outcome.reply, channel: "web", simulated: true });
 
       sendJson(res, 200, {
         ok: true,
@@ -174,12 +176,14 @@ export function createApp(config = {}) {
       });
 
       turns.record({
+        userId,
         role: "user",
         text: parsed.text || "[photo attachment]",
         channel: "linq",
         simulated: sendResult.simulated,
       });
       turns.record({
+        userId,
         role: "assistant",
         text: outcome.reply,
         channel: "linq",

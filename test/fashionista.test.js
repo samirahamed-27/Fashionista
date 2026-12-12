@@ -344,4 +344,26 @@ describe("Fashionista iMessage Stylist", () => {
       assert.match(data.reply, /navy tailored blazer/i);
     });
   });
+
+  it("isolates web turns per chatId so other visitors cannot see your clothes or logs", async () => {
+    await withServer({}, async (baseUrl) => {
+      await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "mac_friend", text: "photo: secret emerald jacket" }),
+      });
+
+      const ownRes = await fetch(`${baseUrl}/api/turns?chatId=mac_friend`);
+      const ownData = await ownRes.json();
+      assert.match(JSON.stringify(ownData.turns), /secret emerald jacket/i);
+
+      const otherRes = await fetch(`${baseUrl}/api/turns?chatId=mac_mine`);
+      const otherData = await otherRes.json();
+      assert.equal(otherData.turns.length, 0);
+
+      const publicRes = await fetch(`${baseUrl}/api/turns`);
+      const publicData = await publicRes.json();
+      assert.doesNotMatch(JSON.stringify(publicData.turns), /secret emerald jacket/i);
+    });
+  });
 });
