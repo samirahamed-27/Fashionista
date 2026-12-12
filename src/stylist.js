@@ -162,6 +162,11 @@ async function callExternalLLM({ text, userItems, apiKey, provider }) {
     "Answer any fashion, styling, or occasion question naturally—never ask for preset inputs.",
     "When recommending outfits from the user's closet, ONLY use items listed in their Private Closet below (never invent clothes they don't own).",
     "Give 2 distinct outfit options when their closet has enough pieces, and briefly explain why each outfit works for the occasion.",
+    "Right after each outfit suggestion and its reasoning, always include a clean piece-by-piece breakdown of the clothes in that outfit on separate lines using labels like:",
+    "Top: <item>",
+    "Bottom: <item>",
+    "Outerwear: <item> (omit if not used)",
+    "Shoes: <item>",
     "If they ask a general fashion question (colors, dress codes, shoe pairings, wardrobe advice), answer it directly and concisely.",
     "",
     "User's Private Closet:",
@@ -177,11 +182,20 @@ async function callExternalLLM({ text, userItems, apiKey, provider }) {
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: "user", parts: [{ text }] }],
+        generationConfig: {
+          maxOutputTokens: 1024,
+          temperature: 0.7,
+        },
       }),
     });
     if (!res.ok) throw new Error(`Gemini API ${res.status}`);
     const data = await res.json();
-    const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const reply = parts
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("")
+      .trim();
     if (!reply) throw new Error("Empty Gemini response");
     return reply;
   }
@@ -222,7 +236,19 @@ export async function runStylistAgent({ text, userItems, recommendForOccasion })
       const apiKey = geminiKey || openaiKey;
       const llmReply = await callExternalLLM({ text, userItems, apiKey, provider });
       if (llmReply) {
-        return { ok: true, reply: llmReply, via: provider };
+        const lowerReply = llmReply.toLowerCase();
+        const matchedItems = (userItems || []).filter((item) => {
+          const clean = item.label.replace(/\[SIMULATED SAMPLE\]\s*/i, "").toLowerCase();
+          return lowerReply.includes(clean) || clean.split(/\s+/).filter((w) => w.length > 3).some((w) => lowerReply.includes(w));
+        });
+        const looksLikeOutfit = matchedItems.length > 0 || /(wear|outfit|pair|look|style|blazer|shirt|dress|shoes)/i.test(llmReply);
+        return {
+          ok: true,
+          reply: llmReply,
+          via: provider,
+          items: looksLikeOutfit ? (matchedItems.length > 0 ? matchedItems : userItems.slice(0, 4)) : [],
+          occasionLabel: text,
+        };
       }
     } catch {
       // Fall back to local NLU stylist if external LLM fails or is unreachable

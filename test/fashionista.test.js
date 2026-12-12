@@ -291,6 +291,9 @@ describe("Fashionista iMessage Stylist", () => {
       assert.match(data.reply, /Option 1/i);
       assert.match(data.reply, /Option 2/i);
       assert.match(data.reply, /Why I picked this:/i);
+      assert.match(data.reply, /^Top:/m);
+      assert.match(data.reply, /^Bottom:/m);
+      assert.match(data.reply, /^Shoes:/m);
     });
   });
 
@@ -343,5 +346,97 @@ describe("Fashionista iMessage Stylist", () => {
       assert.equal(data.ok, true);
       assert.match(data.reply, /navy tailored blazer/i);
     });
+  });
+
+  it("isolates web turns per chatId so other visitors cannot see your clothes or logs", async () => {
+    await withServer({}, async (baseUrl) => {
+      await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "mac_friend", text: "photo: secret emerald jacket" }),
+      });
+
+      const ownRes = await fetch(`${baseUrl}/api/turns?chatId=mac_friend`);
+      const ownData = await ownRes.json();
+      assert.match(JSON.stringify(ownData.turns), /secret emerald jacket/i);
+
+      const otherRes = await fetch(`${baseUrl}/api/turns?chatId=mac_mine`);
+      const otherData = await otherRes.json();
+      assert.equal(otherData.turns.length, 0);
+
+      const publicRes = await fetch(`${baseUrl}/api/turns`);
+      const publicData = await publicRes.json();
+      assert.doesNotMatch(JSON.stringify(publicData.turns), /secret emerald jacket/i);
+    });
+  });
+
+  it("clears user messages when refresh command is sent", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "refresh_user";
+
+      await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "date night", seedSamples: true }),
+      });
+
+      let turnsRes = await fetch(`${baseUrl}/api/turns?chatId=${encodeURIComponent(chatId)}`);
+      let turnsData = await turnsRes.json();
+      assert.ok(turnsData.turns.length > 0);
+
+      const refreshRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "refresh" }),
+      });
+      const refreshData = await refreshRes.json();
+      assert.equal(refreshData.ok, true);
+      assert.equal(refreshData.cleared, true);
+
+      turnsRes = await fetch(`${baseUrl}/api/turns?chatId=${encodeURIComponent(chatId)}`);
+      turnsData = await turnsRes.json();
+      assert.equal(turnsData.turns.length, 0);
+    });
+  });
+
+  it("generates and serves an outfit lookbook image on outfit recommendations", async () => {
+    const fakePngBase64 = Buffer.from("fake-png-bytes").toString("base64");
+    await withServer(
+      {
+        geminiKey: "test-gemini-key",
+        fetchImpl: async (url) => {
+          if (String(url).includes("generativelanguage.googleapis.com")) {
+            return new Response(
+              JSON.stringify({
+                candidates: [
+                  {
+                    content: {
+                      parts: [{ inlineData: { mimeType: "image/png", data: fakePngBase64 } }],
+                    },
+                  },
+                ],
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response("{}", { status: 200 });
+        },
+      },
+      async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId: "photo_user", text: "date night", seedSamples: true }),
+        });
+        const data = await res.json();
+        assert.equal(data.ok, true);
+        assert.match(data.imageUrl, /^\/api\/outfit-image\/.+\.png$/);
+        assert.equal(data.imageSimulated, false);
+
+        const imgRes = await fetch(`${baseUrl}${data.imageUrl}`);
+        assert.equal(imgRes.status, 200);
+        assert.equal(imgRes.headers.get("content-type"), "image/png");
+      }
+    );
   });
 });

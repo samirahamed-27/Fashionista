@@ -87,6 +87,20 @@ function formatItemList(items) {
   return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
 }
 
+const CATEGORY_LABELS = {
+  top: "Top",
+  bottom: "Bottom",
+  outerwear: "Outerwear",
+  onepiece: "One-piece",
+  shoes: "Shoes",
+};
+
+function formatOutfitBreakdown(items) {
+  return items
+    .map((item) => `${CATEGORY_LABELS[item.category] || "Item"}: ${item.label}`)
+    .join("\n");
+}
+
 function explainOutfit(items, occasionRule, { warmer = false, optionIndex = 0 } = {}) {
   const hasOuterwear = items.some((i) => i.category === "outerwear");
   const hasOnePiece = items.some((i) => i.category === "onepiece");
@@ -279,17 +293,20 @@ export class ClosetStore {
 
     const formattedOptions = combos.map((items, idx) => {
       const reason = explainOutfit(items, occasionRule, { warmer, optionIndex: idx });
+      const breakdown = formatOutfitBreakdown(items);
       if (combos.length === 1) {
-        return `Go with ${formatItemList(items)}.\nWhy I picked this: ${reason}`;
+        return `Go with ${formatItemList(items)}.\nWhy I picked this: ${reason}\n${breakdown}`;
       }
       const lead = idx === 0 ? "Option 1 — Go with" : "Option 2 — Or try";
-      return `${lead} ${formatItemList(items)}.\nWhy I picked this: ${reason}`;
+      return `${lead} ${formatItemList(items)}.\nWhy I picked this: ${reason}\n${breakdown}`;
     });
 
     const outro = `If you want to tweak either one, just say "swap" for a fresh mix or "warmer" if you need an extra layer.`;
 
     return {
       ok: true,
+      items: firstCombo,
+      occasionLabel: occasionRule.label,
       reply: `${intro}\n\n${formattedOptions.join("\n\n")}\n\n${outro}`,
     };
   }
