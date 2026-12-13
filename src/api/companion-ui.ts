@@ -170,11 +170,15 @@ export function renderWardrobeCompanionHtml(params: {
 
     async function handleSelectedFile(file) {
       if (!file || !/^image\/(jpeg|png|webp)$/.test(file.type)) return;
-      const compressed = await compressImageFile(file);
-      pendingPhoto = compressed;
-      document.getElementById("photo-thumb").src = compressed.previewUrl;
-      document.getElementById("photo-name").textContent = compressed.name;
-      document.getElementById("photo-bar").style.display = "flex";
+      try {
+        const compressed = await compressImageFile(file);
+        pendingPhoto = compressed;
+        document.getElementById("photo-thumb").src = compressed.previewUrl;
+        document.getElementById("photo-name").textContent = compressed.name;
+        document.getElementById("photo-bar").style.display = "flex";
+      } catch (err) {
+        document.getElementById("reply-box").textContent = err && err.message ? err.message : "Could not load image file.";
+      }
     }
 
     function formatTelemetry(mode, t) {
@@ -210,38 +214,48 @@ export function renderWardrobeCompanionHtml(params: {
         payload.photoMode = selectedPhotoMode;
       }
 
-      const res = await fetch("/api/brain", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      clearSelectedPhoto();
+      try {
+        const res = await fetch("/api/brain", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        clearSelectedPhoto();
 
-      if (data.mode === "outfit_compared") {
-        const lines = [
-          "Outfit Score: " + data.score + "/10 — " + data.whatWorks,
-          ...(data.improvements || []).map(i => "• " + i.slot + ": swap " + i.currentPiece + " → " + i.suggestionText)
-        ];
-        if (data.missingPiece && data.missingPiece.itemName) {
-          lines.push("Gap tip: " + data.missingPiece.itemName + " — " + data.missingPiece.styleMatchTip);
+        if (!res.ok || data.ok === false) {
+          box.textContent = data.error ? String(data.error) : "Request failed (" + res.status + ")";
+          return;
         }
-        box.textContent = lines.join("\\n");
-      } else {
-        box.textContent = data.reply || data.error || "No reply";
-      }
 
-      const tSummary = formatTelemetry(data.mode || "turn", data.telemetry);
-      if (tSummary) {
-        pill.textContent = tSummary;
-        pill.style.display = "inline-block";
-      }
+        if (data.mode === "outfit_compared") {
+          const lines = [
+            "Outfit Score: " + data.score + "/10 — " + data.whatWorks,
+            ...(data.improvements || []).map(i => "• " + i.slot + ": swap " + i.currentPiece + " → " + i.suggestionText)
+          ];
+          if (data.missingPiece && data.missingPiece.itemName) {
+            lines.push("Gap tip: " + data.missingPiece.itemName + " — " + data.missingPiece.styleMatchTip);
+          }
+          box.textContent = lines.join("\\n");
+        } else {
+          box.textContent = data.reply || data.error || "No reply";
+        }
 
-      if (data.cardImageUrl) {
-        img.src = data.cardImageUrl;
-        img.style.display = "block";
+        const tSummary = formatTelemetry(data.mode || "turn", data.telemetry);
+        if (tSummary) {
+          pill.textContent = tSummary;
+          pill.style.display = "inline-block";
+        }
+
+        if (data.cardImageUrl) {
+          img.src = data.cardImageUrl;
+          img.style.display = "block";
+        }
+        await Promise.all([refreshTurns(), refreshCloset()]);
+      } catch (err) {
+        clearSelectedPhoto();
+        box.textContent = err && err.message ? err.message : "Could not reach Fashionista right now.";
       }
-      await Promise.all([refreshTurns(), refreshCloset()]);
     }
 
     function sendSample(text) {
@@ -271,7 +285,7 @@ export function renderWardrobeCompanionHtml(params: {
     }
 
     async function refreshTurns() {
-      const res = await fetch("/api/turns");
+      const res = await fetch("/api/turns?chatId=" + encodeURIComponent(sessionId));
       const data = await res.json();
       const list = document.getElementById("turns-list");
       if (!data.turns || data.turns.length === 0) {

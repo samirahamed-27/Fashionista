@@ -2224,5 +2224,72 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       }),
     });
     assert.equal(badRes.status, 400);
+
+    // 4. Per-user /api/turns isolation + refresh + JSON error guard
+    await app.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chatId: "user_one", text: "wear" }),
+    });
+    const t1 = (await (await app.request("/api/turns?chatId=user_one")).json()) as {
+      turns: Array<{ text: string }>;
+    };
+    const t2 = (await (await app.request("/api/turns?chatId=user_two")).json()) as {
+      turns: Array<{ text: string }>;
+    };
+    const tAnon = (await (await app.request("/api/turns")).json()) as {
+      turns: Array<{ text: string }>;
+    };
+    assert.equal(t1.turns.length, 2);
+    assert.equal(t2.turns.length, 0);
+    assert.equal(tAnon.turns.length, 0);
+
+    const refRes = await app.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chatId: "user_one", text: "refresh" }),
+    });
+    assert.equal(refRes.status, 200);
+    const t1After = (await (await app.request("/api/turns?chatId=user_one")).json()) as {
+      turns: Array<{ text: string }>;
+    };
+    assert.equal(t1After.turns.length, 0);
+
+    // Explicit photoMode: "compare" without OutfitCritic returns clean JSON 400 instead of 500 or silent ingest
+    const noCriticApp = createWardrobeApp({
+      visionTagger: new NebiusVisionTagger({
+        client: mockOpenAI,
+        model: "mock-vision-ingest",
+      }),
+      cutoutProcessor: new SharpCutoutProcessor({ storage }),
+      embeddingProvider: embedder,
+      closetRepository: repo,
+      outfitPlanner: new NebiusOutfitPlanner({
+        client: mockOpenAI,
+        model: "mock-stylist",
+        embeddingProvider: embedder,
+        closetRepository: repo,
+      }),
+      outfitCardComposer: new SharpOutfitCardComposer({
+        storage,
+        localCutoutsDir: tmpDir,
+        localPublicBaseUrl: "http://localhost:3000/cutouts",
+      }),
+    });
+    const noCriticRes = await noCriticApp.request("/api/brain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userHash,
+        text: "compare",
+        imageBase64: imgBase64,
+        mimeType: "image/png",
+        photoMode: "compare",
+      }),
+    });
+    assert.equal(noCriticRes.status, 400);
+    const noCriticBody = (await noCriticRes.json()) as { ok: boolean; error: string };
+    assert.equal(noCriticBody.ok, false);
+    assert.match(noCriticBody.error, /not configured/i);
   });
 });

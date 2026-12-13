@@ -154,17 +154,36 @@ export interface WardrobeAppDeps {
 export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
   const app = new Hono();
   const stripeService = deps.stripeService ?? new StripePassService();
-  const recentTurns: Array<{ role: "user" | "assistant"; text: string; timestamp: string }> = [];
+  const turnsByUser = new Map<
+    string,
+    Array<{ role: "user" | "assistant"; text: string; timestamp: string }>
+  >();
 
-  const recordTurn = (role: "user" | "assistant", text: string) => {
-    recentTurns.push({
+  app.onError((err, c) => {
+    const isAbort =
+      err instanceof Error &&
+      (err.name === "AbortError" || /abort|timeout/i.test(err.message));
+    const isValidation =
+      err instanceof z.ZodError ||
+      (err instanceof Error && /not configured|requires|invalid/i.test(err.message));
+    const status = isValidation ? 400 : isAbort ? 504 : 500;
+    return c.json(
+      {
+        ok: false,
+        error: redactPii(err instanceof Error ? err.message : "internal_error"),
+      },
+      status,
+    );
+  });
+
+  const recordTurn = (userHash: string, role: "user" | "assistant", text: string) => {
+    const existing = turnsByUser.get(userHash) ?? [];
+    existing.push({
       role,
       text: redactPii(text),
       timestamp: new Date().toISOString(),
     });
-    if (recentTurns.length > 5) {
-      recentTurns.splice(0, recentTurns.length - 5);
-    }
+    turnsByUser.set(userHash, existing.slice(-5));
   };
 
   app.get("/", (c) => {
@@ -182,7 +201,18 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
   });
 
   app.get("/api/turns", (c) => {
-    return c.json({ turns: [...recentTurns] });
+    const rawUserHash = c.req.query("userHash");
+    const chatId = c.req.query("chatId");
+    if (!rawUserHash && !chatId) {
+      return c.json({ turns: [] });
+    }
+    const resolvedHash = rawUserHash
+      ? UserHashSchema.safeParse(rawUserHash)
+      : { success: true as const, data: hashUserId(chatId!) };
+    if (!resolvedHash.success) {
+      return c.json({ ok: false, error: "Invalid userHash" }, 400);
+    }
+    return c.json({ turns: [...(turnsByUser.get(resolvedHash.data) ?? [])] });
   });
 
   app.get("/api/closet", async (c) => {
@@ -319,6 +349,16 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
       } = parsed.data;
       const resolvedHash = userHash ?? hashUserId(chatId);
 
+      if (/^refresh$/i.test(text.trim()) && !imageBase64 && !imageUrls?.length) {
+        turnsByUser.delete(resolvedHash);
+        return c.json({
+          ok: true,
+          userId: resolvedHash,
+          cleared: true,
+          reply: "Messages cleared! Tell me where you're headed or attach a photo.",
+        });
+      }
+
       const enrichment = await enrichmentService.enrichTurn({
         userHash: resolvedHash,
         text,
@@ -329,8 +369,8 @@ export function createWardrobeApp(deps: WardrobeAppDeps): Hono {
         defaultCity,
       });
 
-      recordTurn("user", text || "[photo]");
-      recordTurn("assistant", enrichment.suggestedText);
+      recordTurn(resolvedHash, "user", text || "[photo]");
+      recordTurn(resolvedHash, "assistant", enrichment.suggestedText);
 
       return c.json({
         ok: true,

@@ -145,12 +145,17 @@ function shouldComparePhoto(photoMode: PhotoMode | undefined, text: string): boo
   );
 }
 
-function stripDataUriPrefix(base64: string): string {
-  const idx = base64.indexOf(",");
-  if (base64.startsWith("data:") && idx !== -1) {
-    return base64.slice(idx + 1);
+function parseDataUri(input: string): { base64: string; mimeType?: string } {
+  const commaIdx = input.indexOf(",");
+  if (input.startsWith("data:") && commaIdx !== -1) {
+    const header = input.slice(5, commaIdx);
+    const mimeMatch = header.match(/^([^;]+)/);
+    return {
+      base64: input.slice(commaIdx + 1),
+      mimeType: mimeMatch?.[1],
+    };
   }
-  return base64;
+  return { base64: input };
 }
 
 function formatComparisonText(params: {
@@ -258,65 +263,74 @@ export class StylistEnrichmentService {
     const userHash = UserHashSchema.parse(input.userHash);
     const trimmed = String(input.text || "").trim();
     const imageUrls = (input.imageUrls ?? []).filter((u) => Boolean(u && u.trim()));
-    const rawBase64 = input.imageBase64?.trim()
-      ? stripDataUriPrefix(input.imageBase64.trim())
-      : "";
-    const imageBuffer = rawBase64 ? Buffer.from(rawBase64, "base64") : undefined;
+    const parsedData = input.imageBase64?.trim()
+      ? parseDataUri(input.imageBase64.trim())
+      : null;
+    const imageBuffer = parsedData?.base64
+      ? Buffer.from(parsedData.base64, "base64")
+      : undefined;
+    const resolvedMimeType = input.mimeType || parsedData?.mimeType || "image/jpeg";
     const hasPhoto = Boolean(imageBuffer || imageUrls.length > 0);
 
     // 1. Photo handling: either Compare & Improve (OutfitCritic) or Ingest to Closet
     if (hasPhoto) {
-      if (shouldComparePhoto(input.photoMode, trimmed) && this.deps.outfitCritic) {
-        const critic = await this.deps.outfitCritic.compareAndImprove({
-          userHash,
-          imageBuffer,
-          imageUrl: imageUrls[0],
-          mimeType: input.mimeType,
-          occasionText: trimmed,
-          defaultCity: input.defaultCity,
-        });
-
-        let cardImageUrl: string | undefined;
-        let renderMs: number | undefined;
-        if (critic.data.improvedItems.length > 0) {
-          const card = await this.deps.outfitCardComposer.composeOutfitCard({
+      if (shouldComparePhoto(input.photoMode, trimmed)) {
+        if (!this.deps.outfitCritic) {
+          if (input.photoMode === "compare") {
+            throw new Error("OutfitCritic is not configured for compare mode");
+          }
+        } else {
+          const critic = await this.deps.outfitCritic.compareAndImprove({
             userHash,
-            outfitLogId: `compare-${crypto.randomUUID()}`,
-            occasionText: trimmed ? `Upgrade · ${trimmed}` : "Upgraded Outfit Edit",
-            weatherContext: critic.data.weatherContext,
-            selectedItems: critic.data.improvedItems,
-            swapOptions: [],
+            imageBuffer,
+            imageUrl: imageUrls[0],
+            mimeType: resolvedMimeType,
+            occasionText: trimmed,
+            defaultCity: input.defaultCity,
           });
-          cardImageUrl = card.cardImageUrl;
-          renderMs = card.renderMs;
-        }
 
-        return {
-          mode: "outfit_compared",
-          score: critic.data.score,
-          whatWorks: critic.data.whatWorks,
-          detectedOutfit: critic.data.detectedOutfit,
-          improvements: critic.data.improvements,
-          improvedItems: critic.data.improvedItems,
-          missingPiece: critic.data.missingPiece,
-          weatherContext: critic.data.weatherContext,
-          cardImageUrl,
-          suggestedText: formatComparisonText({
+          let cardImageUrl: string | undefined;
+          let renderMs: number | undefined;
+          if (critic.data.improvedItems.length > 0) {
+            const card = await this.deps.outfitCardComposer.composeOutfitCard({
+              userHash,
+              outfitLogId: `compare-${crypto.randomUUID()}`,
+              occasionText: trimmed ? `Upgrade · ${trimmed}` : "Upgraded Outfit Edit",
+              weatherContext: critic.data.weatherContext,
+              selectedItems: critic.data.improvedItems,
+              swapOptions: [],
+            });
+            cardImageUrl = card.cardImageUrl;
+            renderMs = card.renderMs;
+          }
+
+          return {
+            mode: "outfit_compared",
             score: critic.data.score,
             whatWorks: critic.data.whatWorks,
+            detectedOutfit: critic.data.detectedOutfit,
             improvements: critic.data.improvements,
+            improvedItems: critic.data.improvedItems,
             missingPiece: critic.data.missingPiece,
-          }),
-          telemetry: {
-            vision: [critic.telemetry],
-            renderMs,
-          },
-        };
+            weatherContext: critic.data.weatherContext,
+            cardImageUrl,
+            suggestedText: formatComparisonText({
+              score: critic.data.score,
+              whatWorks: critic.data.whatWorks,
+              improvements: critic.data.improvements,
+              missingPiece: critic.data.missingPiece,
+            }),
+            telemetry: {
+              vision: [critic.telemetry],
+              renderMs,
+            },
+          };
+        }
       }
 
       const ingestInputs = [
         ...(imageBuffer
-          ? [{ imageBuffer, mimeType: input.mimeType || "image/jpeg" }]
+          ? [{ imageBuffer, mimeType: resolvedMimeType }]
           : []),
         ...imageUrls.map((imageUrl) => ({
           imageUrl,
