@@ -426,4 +426,66 @@ describe("Fashionista iMessage Stylist", () => {
       assert.match(warmData.reply, /sweater|blazer/i);
     });
   });
+
+  it("tags color, accessory, overshirt, supports grouped closet/remove and cooler/dressier follow-ups", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "tagger_user";
+
+      let res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "photo: olive overshirt" }),
+      });
+      let data = await res.json();
+      assert.match(data.reply, /\(outerwear, olive,/i);
+
+      res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "photo: brown leather belt" }),
+      });
+      data = await res.json();
+      assert.match(data.reply, /\(accessory, brown,/i);
+
+      res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "closet" }),
+      });
+      data = await res.json();
+      assert.match(data.reply, /Outerwear:/);
+      assert.match(data.reply, /Accessory:/);
+
+      res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "remove: leather belt" }),
+      });
+      data = await res.json();
+      assert.match(data.reply, /Removed "brown leather belt"/i);
+
+      const followupChat = "followup_user";
+      await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: followupChat, text: "date night", seedSamples: true }),
+      });
+
+      const coolRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: followupChat, text: "something cooler" }),
+      });
+      const coolData = await coolRes.json();
+      assert.match(coolData.reply, /lighter and cooler/i);
+
+      const dressyRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: followupChat, text: "make it dressier" }),
+      });
+      const dressyData = await dressyRes.json();
+      assert.match(dressyData.reply, /dress it up/i);
+    });
+  });
 });

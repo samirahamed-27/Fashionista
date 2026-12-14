@@ -1,5 +1,6 @@
 export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug = "fashionista" }) {
-  const safePhone = String(phoneE164 || "+15550100000").replace(/[^+\d]/g, "");
+  const rawPhone = String(phoneE164 || "+15550100000").replace(/[^+\d]/g, "");
+  const safePhone = rawPhone ? (rawPhone.startsWith("+") ? rawPhone : `+${rawPhone}`) : "+15550100000";
   const safeSlug = String(projectSlug || "fashionista").replace(/[^a-zA-Z0-9_-]/g, "");
   const smsHref = `sms:${safePhone}?&body=START`;
   const isPlaceholder = safePhone === "+15550100000";

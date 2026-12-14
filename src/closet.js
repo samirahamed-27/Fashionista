@@ -1,4 +1,4 @@
-import { runStylistAgent } from "./stylist.js";
+import { analyzeClothingImageWithGemini, runStylistAgent } from "./stylist.js";
 
 /**
  * Fashionista private closet store & occasion-based outfit recommender.
@@ -46,10 +46,36 @@ const OCCASION_RULES = {
   },
 };
 
+const COLOR_KEYWORDS = [
+  "black", "white", "ivory", "cream", "beige", "tan", "camel", "brown",
+  "navy", "blue", "indigo", "denim", "grey", "gray", "charcoal", "olive",
+  "green", "emerald", "burgundy", "maroon", "red", "pink", "coral",
+  "yellow", "mustard", "purple", "lavender", "orange", "gold", "silver",
+];
+
+const NEUTRAL_COLORS = new Set([
+  "black", "white", "ivory", "cream", "beige", "tan", "camel", "brown",
+  "navy", "grey", "gray", "charcoal", "denim", "olive", "indigo",
+]);
+
+function inferColor(description) {
+  const lower = description.toLowerCase();
+  for (const color of COLOR_KEYWORDS) {
+    if (new RegExp(`\\b${color}\\b`, "i").test(lower)) return color;
+  }
+  return "neutral";
+}
+
 function inferCategory(description) {
   const lower = description.toLowerCase();
+  // Check outerwear before top so "overshirt" or "shirt jacket" isn't misclassified
+  if (CATEGORY_KEYWORDS.outerwear.some((w) => lower.includes(w))) return "outerwear";
   for (const [category, words] of Object.entries(CATEGORY_KEYWORDS)) {
+    if (category === "outerwear") continue;
     if (words.some((w) => lower.includes(w))) return category;
+  }
+  if (/(watch|belt|bag|tote|scarf|hat|cap|sunglasses|tie|necklace|earrings)/.test(lower)) {
+    return "accessory";
   }
   return "top";
 }
@@ -57,12 +83,13 @@ function inferCategory(description) {
 function inferTags(description, category) {
   const lower = description.toLowerCase();
   const tags = new Set();
-  if (/(blazer|suit|oxford|heels|silk|dress|trousers|slacks|kurta)/.test(lower)) tags.add("formal");
-  if (/(blazer|chinos|loafers|linen|oxford|cardigan|shirt|blouse|boots)/.test(lower)) tags.add("smart");
-  if (/(tee|t-shirt|jeans|sneakers|hoodie|shorts|denim|casual)/.test(lower)) tags.add("casual");
+  if (/(blazer|suit|oxford|heels|silk|dress|trousers|slacks|kurta|tailored|loafers)/.test(lower)) tags.add("formal");
+  if (/(blazer|chinos|loafers|linen|oxford|cardigan|shirt|blouse|boots|jeans|sweater|turtleneck)/.test(lower)) tags.add("smart");
+  if (/(tee|t-shirt|jeans|sneakers|hoodie|shorts|denim|casual|linen|polo)/.test(lower)) tags.add("casual");
   if (/(gym|running|athletic|jogger|leggings|sport)/.test(lower)) tags.add("athletic");
-  if (/(parka|wool|coat|thermal|puffer|snow|warm|sweater)/.test(lower)) tags.add("winter");
+  if (/(parka|wool|coat|thermal|puffer|snow|warm|sweater|turtleneck)/.test(lower)) tags.add("winter");
   if (/(jacket|coat|sweater|cardigan|hoodie|blazer)/.test(lower)) tags.add("warm");
+  if (/(linen|shorts|tee|t-shirt|sandals|tank|summer|lightweight)/.test(lower)) tags.add("summer");
   if (tags.size === 0) {
     tags.add(category === "outerwear" ? "smart" : "casual");
   }
@@ -93,6 +120,7 @@ const CATEGORY_LABELS = {
   outerwear: "Outerwear",
   onepiece: "One-piece",
   shoes: "Shoes",
+  accessory: "Accessory",
 };
 
 function formatOutfitBreakdown(items) {
@@ -193,18 +221,20 @@ export class ClosetStore {
     }
   }
 
-  addItem(userId, rawDescription, attachmentCount = 0) {
+  addItem(userId, rawDescription, attachmentCount = 0, overrides = {}) {
     const user = this.getOrCreateUser(userId);
     const cleanDesc = rawDescription
       .replace(/^(photo:|add:|closet:)\s*/i, "")
       .trim();
-    const label = cleanDesc || `Clothing photo #${user.items.length + 1}`;
-    const category = inferCategory(label);
-    const tags = inferTags(label, category);
+    const label = overrides.label || cleanDesc || `Clothing photo #${user.items.length + 1}`;
+    const category = overrides.category || inferCategory(label);
+    const color = overrides.color || inferColor(label);
+    const tags = overrides.tags?.length ? overrides.tags : inferTags(label, category);
     const item = {
       id: `item_${user.items.length + 1}`,
       label,
       category,
+      color,
       tags,
       hasPhoto: attachmentCount > 0 || /^photo:/i.test(rawDescription),
     };
@@ -212,7 +242,17 @@ export class ClosetStore {
     return item;
   }
 
-  recommendOutfit(userId, occasionRule, { warmer = false, swap = false } = {}) {
+  removeItem(userId, query) {
+    const user = this.getOrCreateUser(userId);
+    const q = String(query || "").toLowerCase().trim();
+    if (!q) return null;
+    const idx = user.items.findIndex((i) => i.label.toLowerCase().includes(q));
+    if (idx === -1) return null;
+    const [removed] = user.items.splice(idx, 1);
+    return removed;
+  }
+
+  recommendOutfit(userId, occasionRule, { warmer = false, cooler = false, dressier = false, swap = false } = {}) {
     const user = this.getOrCreateUser(userId);
     if (user.items.length === 0) {
       return {
@@ -236,27 +276,43 @@ export class ClosetStore {
 
     const buildCombo = (offset, { includeOuterwear = true } = {}) => {
       const usedIds = new Set();
-      const pickByCategory = (cat, pool, preferWarm = false) => {
-        let candidates = pool.filter((i) => i.category === cat && !usedIds.has(i.id));
-        if (preferWarm) {
-          const warmCandidates = candidates.filter((i) => i.tags.includes("warm") || i.tags.includes("winter"));
-          if (warmCandidates.length > 0) candidates = warmCandidates;
+      const pickedColors = [];
+
+      const scoreCandidate = (item, preferWarm, preferDressy) => {
+        let score = 0;
+        if (preferWarm && (item.tags.includes("warm") || item.tags.includes("winter"))) score += 4;
+        if (preferDressy && (item.tags.includes("formal") || item.tags.includes("smart"))) score += 4;
+        if (cooler && item.tags.includes("summer")) score += 4;
+        // Color harmony: neutrals pair with anything; avoid repeating two non-neutral colors
+        const color = item.color || "neutral";
+        if (NEUTRAL_COLORS.has(color) || pickedColors.length === 0) {
+          score += 2;
+        } else if (!pickedColors.some((c) => !NEUTRAL_COLORS.has(c) && c !== color)) {
+          score += 1;
         }
+        return score;
+      };
+
+      const pickByCategory = (cat, pool, preferWarm = false, preferDressy = false) => {
+        const candidates = pool
+          .filter((i) => i.category === cat && !usedIds.has(i.id))
+          .sort((a, b) => scoreCandidate(b, preferWarm, preferDressy) - scoreCandidate(a, preferWarm, preferDressy));
         if (candidates.length === 0) return null;
         const chosen = candidates[offset % candidates.length];
         usedIds.add(chosen.id);
+        if (chosen.color) pickedColors.push(chosen.color);
         return chosen;
       };
 
-      const onePiece = pickByCategory("onepiece", matchingItems);
-      const top = pickByCategory("top", matchingItems, warmer) || pickByCategory("top", user.items, warmer);
-      const bottom = pickByCategory("bottom", matchingItems) || pickByCategory("bottom", user.items);
-      const shoes = pickByCategory("shoes", matchingItems) || pickByCategory("shoes", user.items);
-      const outerwear = !includeOuterwear
+      const onePiece = pickByCategory("onepiece", matchingItems, warmer, dressier);
+      const top = pickByCategory("top", matchingItems, warmer, dressier) || pickByCategory("top", user.items, warmer, dressier);
+      const bottom = pickByCategory("bottom", matchingItems, false, dressier) || pickByCategory("bottom", user.items, false, dressier);
+      const shoes = pickByCategory("shoes", matchingItems, false, dressier) || pickByCategory("shoes", user.items, false, dressier);
+      const outerwear = (!includeOuterwear || cooler)
         ? null
         : warmer
-          ? pickByCategory("outerwear", user.items, true) || pickByCategory("outerwear", user.items)
-          : pickByCategory("outerwear", matchingItems);
+          ? pickByCategory("outerwear", user.items, true, dressier) || pickByCategory("outerwear", user.items)
+          : pickByCategory("outerwear", matchingItems, false, dressier);
 
       return onePiece
         ? [onePiece, outerwear, shoes].filter(Boolean)
@@ -294,11 +350,15 @@ export class ClosetStore {
 
     const intro = warmer
       ? `Got it—let's add a warmer layer for your ${occasionRule.label} so you're comfortable:`
-      : swap
-        ? `Sure thing, let's switch it up for your ${occasionRule.label}. Here's what I'd pull instead:`
-        : combos.length > 1
-          ? `For ${occasionRule.label}, here are a couple of looks I'd put together from your closet:`
-          : `For ${occasionRule.label}, here's what I'd wear from your closet:`;
+      : cooler
+        ? `Got it—let's keep it lighter and cooler for your ${occasionRule.label}:`
+        : dressier
+          ? `Sure thing—let's dress it up a notch for your ${occasionRule.label}:`
+          : swap
+            ? `Sure thing, let's switch it up for your ${occasionRule.label}. Here's what I'd pull instead:`
+            : combos.length > 1
+              ? `For ${occasionRule.label}, here are a couple of looks I'd put together from your closet:`
+              : `For ${occasionRule.label}, here's what I'd wear from your closet:`;
 
     const formattedOptions = combos.map((items, idx) => {
       const reason = explainOutfit(items, occasionRule, { warmer, optionIndex: idx });
@@ -340,22 +400,54 @@ export class ClosetStore {
       if (user.items.length === 0) {
         return { reply: "Your private closet has 0 items. Send a photo or type 'photo: white shirt' to add one." };
       }
-      const list = user.items.map((i, idx) => `${idx + 1}. ${i.label}`).join("\n");
-      return { reply: `Your private closet (${user.items.length} items):\n${list}` };
+      const grouped = {};
+      for (const item of user.items) {
+        const label = CATEGORY_LABELS[item.category] || "Other";
+        if (!grouped[label]) grouped[label] = [];
+        grouped[label].push(`${item.label} [${item.color || "neutral"}]`);
+      }
+      const sections = Object.entries(grouped)
+        .map(([cat, names]) => `${cat}:\n${names.map((n) => `- ${n}`).join("\n")}`)
+        .join("\n\n");
+      return { reply: `Your private closet (${user.items.length} items):\n\n${sections}` };
+    }
+
+    if (/^(remove:|delete:)/i.test(trimmed)) {
+      const target = trimmed.replace(/^(remove:|delete:)\s*/i, "");
+      const removed = this.removeItem(userId, target);
+      if (!removed) {
+        return { reply: `I couldn't find "${target}" in your private closet. Say "closet" to see what's saved.` };
+      }
+      return { reply: `Removed "${removed.label}" from your private closet. You now have ${user.items.length} item(s).` };
     }
 
     // Adding an item via photo attachment or explicit add/photo prefix
     if (attachments.length > 0 || /^(photo:|add:|closet:)/i.test(trimmed)) {
-      const item = this.addItem(userId, trimmed || `Photo item`, attachments.length);
+      const firstMediaUrl = attachments.find((a) => a?.url)?.url;
+      const visionTag = firstMediaUrl
+        ? await analyzeClothingImageWithGemini({ imageUrl: firstMediaUrl, caption: trimmed })
+        : null;
+      const item = this.addItem(
+        userId,
+        trimmed || "Photo item",
+        attachments.length,
+        visionTag || {}
+      );
       return {
         addedItem: item,
-        reply: `Saved "${item.label}" (${item.category}) to your private closet. You now have ${user.items.length} item(s). Text an occasion when you are ready for an outfit!`,
+        reply: `Saved "${item.label}" (${item.category}, ${item.color}, ${item.tags.join("/")}) to your private closet. You now have ${user.items.length} item(s). Text an occasion when you are ready for an outfit!`,
       };
     }
 
     // Follow-ups on the last occasion
     if (user.lastOccasion && /(warmer|cold|chilly|layer|jacket)/i.test(trimmed)) {
       return this.recommendOutfit(userId, user.lastOccasion, { warmer: true });
+    }
+    if (user.lastOccasion && /(cooler|lighter|hot|breathable|remove layer)/i.test(trimmed)) {
+      return this.recommendOutfit(userId, user.lastOccasion, { cooler: true });
+    }
+    if (user.lastOccasion && /(dressier|fancier|formal|elevate|dress up)/i.test(trimmed)) {
+      return this.recommendOutfit(userId, user.lastOccasion, { dressier: true });
     }
     if (user.lastOccasion && /(swap|different|another|else|change)/i.test(trimmed)) {
       return this.recommendOutfit(userId, user.lastOccasion, { swap: true });

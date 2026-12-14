@@ -154,7 +154,7 @@ function findMentionedClosetItem(text, userItems) {
 async function callExternalLLM({ text, userItems, apiKey, provider }) {
   const closetList =
     userItems.length > 0
-      ? userItems.map((i) => `- ${i.label} (${i.category})`).join("\n")
+      ? userItems.map((i) => `- ${i.label} (${i.category}, color: ${i.color || "neutral"}, tags: ${(i.tags || []).join("/")})`).join("\n")
       : "(Closet is currently empty)";
 
   const systemPrompt = [
@@ -225,6 +225,63 @@ async function callExternalLLM({ text, userItems, apiKey, provider }) {
   }
 
   return null;
+}
+
+export async function analyzeClothingImageWithGemini({
+  imageUrl,
+  caption = "",
+  apiKey = process.env.GEMINI_API_KEY || "",
+  fetchImpl = fetch,
+}) {
+  if (!apiKey || !imageUrl || !String(imageUrl).startsWith("https://")) {
+    return null;
+  }
+
+  try {
+    const imgRes = await fetchImpl(imageUrl, { signal: AbortSignal.timeout(3000) });
+    if (!imgRes.ok) return null;
+    const contentType = imgRes.headers.get("content-type") || "image/jpeg";
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    const base64Data = buf.toString("base64");
+
+    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const prompt = `Identify the clothing item in this photo. User caption: "${caption}". Return ONLY valid JSON with keys: {"label": "short descriptive name like Navy wool blazer", "category": "top|bottom|outerwear|onepiece|shoes|accessory", "color": "primary color", "tags": ["formal|smart|casual|athletic|winter|warm|summer"]}.`;
+
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: prompt },
+              { inlineData: { mimeType: contentType.split(";")[0], data: base64Data } },
+            ],
+          },
+        ],
+        generationConfig: { responseMimeType: "application/json", maxOutputTokens: 200 },
+      }),
+      signal: AbortSignal.timeout(4500),
+    });
+
+    if (!res.ok) return null;
+    const data = await res.json();
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) return null;
+    const parsed = JSON.parse(text);
+    if (!parsed?.label) return null;
+    return {
+      label: String(parsed.label).trim(),
+      category: parsed.category || "top",
+      color: parsed.color || "neutral",
+      tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function runStylistAgent({ text, userItems, recommendForOccasion }) {
