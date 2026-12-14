@@ -151,14 +151,39 @@ function findMentionedClosetItem(text, userItems) {
   });
 }
 
-async function callExternalLLM({ text, userItems, apiKey, provider }) {
+const PERSONALITY_PROMPTS = {
+  bestie: "You are Fashionista, a warm, supportive best-friend stylist texting a close friend.",
+  editor: "You are Fashionista, a sharp, sophisticated Vogue-style fashion editor with refined taste.",
+  minimalist: "You are Fashionista, a crisp, ultra-concise minimalist stylist who values clean lines and zero fluff.",
+  hype: "You are Fashionista, an energetic, confident hype-stylist who makes the user feel like a million bucks.",
+};
+
+const HUMOR_PROMPTS = {
+  low: "Keep humor minimal and straightforward; no jokes or puns.",
+  medium: "Include a light, natural touch of wit when it fits.",
+  high: "Be playfully witty and drop clever, light-hearted fashion banter.",
+};
+
+const SERIOUSNESS_PROMPTS = {
+  chill: "Keep the vibe relaxed, casual, and conversational.",
+  balanced: "Balance friendly warmth with practical styling advice.",
+  strict: "Be direct, disciplined, and strict about dress codes, proportions, and polish.",
+};
+
+async function callExternalLLM({ text, userItems, apiKey, provider, settings = {} }) {
   const closetList =
     userItems.length > 0
       ? userItems.map((i) => `- ${i.label} (${i.category}, color: ${i.color || "neutral"}, tags: ${(i.tags || []).join("/")})`).join("\n")
       : "(Closet is currently empty)";
 
+  const personalityLine = PERSONALITY_PROMPTS[settings.personality] || PERSONALITY_PROMPTS.bestie;
+  const humorLine = HUMOR_PROMPTS[settings.humor] || HUMOR_PROMPTS.medium;
+  const seriousnessLine = SERIOUSNESS_PROMPTS[settings.seriousness] || SERIOUSNESS_PROMPTS.balanced;
+
   const systemPrompt = [
-    "You are Fashionista, a warm, human-sounding personal stylist texting a friend.",
+    personalityLine,
+    humorLine,
+    seriousnessLine,
     "Answer any fashion, styling, or occasion question naturally—never ask for preset inputs.",
     "When recommending outfits from the user's closet, ONLY use items listed in their Private Closet below (never invent clothes they don't own).",
     "Give 2 distinct outfit options when their closet has enough pieces (avoid repeating the exact same top and bottom in both options), and briefly explain why each outfit works for the occasion.",
@@ -284,7 +309,7 @@ export async function analyzeClothingImageWithGemini({
   }
 }
 
-export async function runStylistAgent({ text, userItems, recommendForOccasion }) {
+export async function runStylistAgent({ text, userItems, recommendForOccasion, settings = {} }) {
   const geminiKey = process.env.GEMINI_API_KEY;
   const openaiKey = process.env.OPENAI_API_KEY;
 
@@ -292,7 +317,7 @@ export async function runStylistAgent({ text, userItems, recommendForOccasion })
     try {
       const provider = geminiKey ? "gemini" : "openai";
       const apiKey = geminiKey || openaiKey;
-      const llmReply = await callExternalLLM({ text, userItems, apiKey, provider });
+      const llmReply = await callExternalLLM({ text, userItems, apiKey, provider, settings });
       if (llmReply) {
         const lowerReply = llmReply.toLowerCase();
         const matchedItems = (userItems || []).filter((item) => {

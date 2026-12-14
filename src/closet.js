@@ -194,9 +194,29 @@ export class ClosetStore {
         items: [],
         lastOccasion: null,
         offset: 0,
+        settings: {
+          humor: "medium",
+          seriousness: "balanced",
+          personality: "bestie",
+        },
       });
     }
     return this.users.get(userId);
+  }
+
+  getSettings(userId) {
+    return { ...this.getOrCreateUser(userId).settings };
+  }
+
+  updateSettings(userId, partial = {}) {
+    const user = this.getOrCreateUser(userId);
+    const validHumor = ["low", "medium", "high"];
+    const validSerious = ["chill", "balanced", "strict"];
+    const validPersonalities = ["bestie", "editor", "minimalist", "hype"];
+    if (validHumor.includes(partial.humor)) user.settings.humor = partial.humor;
+    if (validSerious.includes(partial.seriousness)) user.settings.seriousness = partial.seriousness;
+    if (validPersonalities.includes(partial.personality)) user.settings.personality = partial.personality;
+    return { ...user.settings };
   }
 
   hasStarted(userId) {
@@ -348,17 +368,29 @@ export class ClosetStore {
 
     user.lastOccasion = occasionRule;
 
+    const { personality, humor, seriousness } = user.settings;
+    let tonePrefix = "";
+    if (personality === "editor") tonePrefix = "Editorial edit: ";
+    else if (personality === "minimalist") tonePrefix = "Minimalist pick: ";
+    else if (personality === "hype") tonePrefix = "You are going to own the room! ";
+
+    let humorNote = "";
+    if (humor === "high") humorNote = " (Your closet is doing serious heavy lifting today!)";
+
+    let seriousNote = "";
+    if (seriousness === "strict") seriousNote = " Stick strictly to these exact proportions and pieces.";
+
     const intro = warmer
-      ? `Got it—let's add a warmer layer for your ${occasionRule.label} so you're comfortable:`
+      ? `${tonePrefix}Got it—let's add a warmer layer for your ${occasionRule.label} so you're comfortable:${humorNote}${seriousNote}`
       : cooler
-        ? `Got it—let's keep it lighter and cooler for your ${occasionRule.label}:`
+        ? `${tonePrefix}Got it—let's keep it lighter and cooler for your ${occasionRule.label}:${humorNote}${seriousNote}`
         : dressier
-          ? `Sure thing—let's dress it up a notch for your ${occasionRule.label}:`
+          ? `${tonePrefix}Sure thing—let's dress it up a notch for your ${occasionRule.label}:${humorNote}${seriousNote}`
           : swap
-            ? `Sure thing, let's switch it up for your ${occasionRule.label}. Here's what I'd pull instead:`
+            ? `${tonePrefix}Sure thing, let's switch it up for your ${occasionRule.label}. Here's what I'd pull instead:${humorNote}${seriousNote}`
             : combos.length > 1
-              ? `For ${occasionRule.label}, here are a couple of looks I'd put together from your closet:`
-              : `For ${occasionRule.label}, here's what I'd wear from your closet:`;
+              ? `${tonePrefix}For ${occasionRule.label}, here are a couple of looks I'd put together from your closet:${humorNote}${seriousNote}`
+              : `${tonePrefix}For ${occasionRule.label}, here's what I'd wear from your closet:${humorNote}${seriousNote}`;
 
     const formattedOptions = combos.map((items, idx) => {
       const reason = explainOutfit(items, occasionRule, { warmer, optionIndex: idx });
@@ -383,8 +415,11 @@ export class ClosetStore {
   /**
    * Handle an incoming message for a specific isolated userId.
    */
-  async handleMessage({ userId, text = "", attachments = [] }) {
+  async handleMessage({ userId, text = "", attachments = [], settings = null }) {
     const user = this.getOrCreateUser(userId);
+    if (settings && typeof settings === "object") {
+      this.updateSettings(userId, settings);
+    }
     const trimmed = String(text || "").trim();
 
     if (/^start$/i.test(trimmed)) {
@@ -393,6 +428,61 @@ export class ClosetStore {
         startedNow: true,
         reply:
           "Welcome to Fashionista! Your closet is private to this chat. Text a photo of your clothes (or type 'photo: navy blazer') to save them, then tell me your occasion (like 'date night' or 'office').",
+      };
+    }
+
+    if (/^(help|commands|\?)$/i.test(trimmed)) {
+      return {
+        reply: [
+          "Here are all the commands you can use in chat:",
+          "- START — activate your private closet",
+          "- photo: <item> (or send a photo) — save a piece",
+          "- closet — view your saved clothes by category",
+          "- remove: <item> — delete a saved piece",
+          "- <occasion> (date night, office, wedding) — get outfits",
+          "- warmer / cooler / dressier / swap — tweak the outfit",
+          "- settings — view your current stylist tone",
+          "- personality: bestie | editor | minimalist | hype",
+          "- humor: low | medium | high",
+          "- seriousness: chill | balanced | strict",
+          "- refresh — clear chat messages",
+        ].join("\n"),
+      };
+    }
+
+    if (/^(settings|tone|my settings)$/i.test(trimmed)) {
+      const s = user.settings;
+      return {
+        settings: { ...s },
+        reply: [
+          `Your current stylist settings:`,
+          `- Personality: ${s.personality} (bestie, editor, minimalist, hype)`,
+          `- Humor: ${s.humor} (low, medium, high)`,
+          `- Seriousness: ${s.seriousness} (chill, balanced, strict)`,
+          ``,
+          `To change any of them, text e.g. "personality: editor", "humor: high", or "seriousness: strict".`,
+        ].join("\n"),
+      };
+    }
+
+    const settingMatch = trimmed.match(/^(?:set\s+)?(personality|humor|seriousness)\s*[:=\s]\s*([a-z-]+)$/i);
+    if (settingMatch) {
+      const key = settingMatch[1].toLowerCase();
+      const val = settingMatch[2].toLowerCase();
+      const allowed = {
+        personality: ["bestie", "editor", "minimalist", "hype"],
+        humor: ["low", "medium", "high"],
+        seriousness: ["chill", "balanced", "strict"],
+      };
+      if (!allowed[key].includes(val)) {
+        return {
+          reply: `Unknown ${key} "${val}". Choose one of: ${allowed[key].join(", ")}.`,
+        };
+      }
+      const updated = this.updateSettings(userId, { [key]: val });
+      return {
+        settings: updated,
+        reply: `Updated ${key} to "${val}". Ask for an outfit anytime to try the new vibe!`,
       };
     }
 
@@ -457,6 +547,7 @@ export class ClosetStore {
     return runStylistAgent({
       text: trimmed,
       userItems: user.items,
+      settings: user.settings,
       recommendForOccasion: (occasion) => this.recommendOutfit(userId, occasion),
     });
   }

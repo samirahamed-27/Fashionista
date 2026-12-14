@@ -447,8 +447,42 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
           <button class="chip" type="button" onclick="sendSample('date night')">date night</button>
           <button class="chip" type="button" onclick="sendSample('warmer')">warmer</button>
           <button class="chip" type="button" onclick="sendSample('what colors go with olive?')">color advice</button>
+          <button class="chip" type="button" onclick="sendSample('help')">help</button>
           <button class="chip" type="button" onclick="sendSample('refresh')">refresh</button>
         </div>
+      </div>
+
+      <div class="prompts-card" style="margin-top: 16px;">
+        <h2>Stylist Settings</h2>
+        <p>Customize how Fashionista talks to you.</p>
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 10px;">
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted);">
+            Personality
+            <select id="setting-personality" onchange="saveSettings()" style="background:#0f1115; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
+              <option value="bestie">Warm Bestie</option>
+              <option value="editor">Vogue Editor</option>
+              <option value="minimalist">Sharp Minimalist</option>
+              <option value="hype">Hype Stylist</option>
+            </select>
+          </label>
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted);">
+            Humor Level
+            <select id="setting-humor" onchange="saveSettings()" style="background:#0f1115; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
+              <option value="low">Low</option>
+              <option value="medium" selected>Medium</option>
+              <option value="high">High</option>
+            </select>
+          </label>
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted);">
+            Seriousness
+            <select id="setting-seriousness" onchange="saveSettings()" style="background:#0f1115; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
+              <option value="chill">Chill</option>
+              <option value="balanced" selected>Balanced</option>
+              <option value="strict">Strict</option>
+            </select>
+          </label>
+        </div>
+        <div id="settings-status" style="font-size:11px; color:var(--muted); margin-top:8px;"></div>
       </div>
     </div>
 
@@ -550,6 +584,42 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       if (el) el.remove();
     }
 
+    function getSelectedSettings() {
+      return {
+        personality: document.getElementById("setting-personality")?.value || "bestie",
+        humor: document.getElementById("setting-humor")?.value || "medium",
+        seriousness: document.getElementById("setting-seriousness")?.value || "balanced",
+      };
+    }
+
+    function loadSavedSettings() {
+      try {
+        const saved = JSON.parse(localStorage.getItem("fashionista_settings") || "{}");
+        if (saved.personality) document.getElementById("setting-personality").value = saved.personality;
+        if (saved.humor) document.getElementById("setting-humor").value = saved.humor;
+        if (saved.seriousness) document.getElementById("setting-seriousness").value = saved.seriousness;
+      } catch {}
+    }
+
+    async function saveSettings() {
+      const settings = getSelectedSettings();
+      localStorage.setItem("fashionista_settings", JSON.stringify(settings));
+      const statusEl = document.getElementById("settings-status");
+      if (statusEl) statusEl.textContent = "Saving...";
+      try {
+        await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId: sessionId, settings })
+        });
+        if (statusEl) statusEl.textContent = "Saved for your session.";
+      } catch {
+        if (statusEl) statusEl.textContent = "Saved locally.";
+      }
+    }
+
+    loadSavedSettings();
+
     async function sendMessage(text) {
       const input = document.getElementById("msg-input");
       input.value = "";
@@ -561,10 +631,16 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         const res = await fetch("/api/brain", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chatId: sessionId, text, seedSamples: true })
+          body: JSON.stringify({ chatId: sessionId, text, seedSamples: true, settings: getSelectedSettings() })
         });
         const data = await res.json();
         hideTyping();
+        if (data.settings) {
+          if (data.settings.personality) document.getElementById("setting-personality").value = data.settings.personality;
+          if (data.settings.humor) document.getElementById("setting-humor").value = data.settings.humor;
+          if (data.settings.seriousness) document.getElementById("setting-seriousness").value = data.settings.seriousness;
+          localStorage.setItem("fashionista_settings", JSON.stringify(data.settings));
+        }
         if (data.cleared) {
           const thread = document.getElementById("chat-thread");
           thread.innerHTML = '<div class="chat-date">iMessage · Today</div>';

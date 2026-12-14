@@ -488,4 +488,68 @@ describe("Fashionista iMessage Stylist", () => {
       assert.match(dressyData.reply, /dress it up/i);
     });
   });
+
+  it("saves per-user stylist settings (personality, humor, seriousness) and applies tone", async () => {
+    await withServer({}, async (baseUrl) => {
+      const saveRes = await fetch(`${baseUrl}/api/settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId: "styled_user",
+          settings: { personality: "editor", humor: "high", seriousness: "strict" },
+        }),
+      });
+      const saved = await saveRes.json();
+      assert.equal(saved.ok, true);
+      assert.equal(saved.settings.personality, "editor");
+      assert.equal(saved.settings.humor, "high");
+      assert.equal(saved.settings.seriousness, "strict");
+
+      // Another user's settings remain at defaults
+      const otherRes = await fetch(`${baseUrl}/api/settings?chatId=other_user`);
+      const otherData = await otherRes.json();
+      assert.equal(otherData.settings.personality, "bestie");
+
+      const replyRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "styled_user", text: "date night", seedSamples: true }),
+      });
+      const replyData = await replyRes.json();
+      assert.match(replyData.reply, /Editorial edit:/i);
+      assert.match(replyData.reply, /Stick strictly to these exact proportions/i);
+    });
+  });
+
+  it("supports help and changing settings directly in chat", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "chat_cmd_user";
+
+      const helpRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "help" }),
+      });
+      const helpData = await helpRes.json();
+      assert.match(helpData.reply, /commands you can use in chat/i);
+      assert.match(helpData.reply, /personality:/i);
+
+      const setRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "personality: hype" }),
+      });
+      const setData = await setRes.json();
+      assert.equal(setData.settings.personality, "hype");
+      assert.match(setData.reply, /Updated personality to "hype"/i);
+
+      const listRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "settings" }),
+      });
+      const listData = await listRes.json();
+      assert.match(listData.reply, /Personality: hype/i);
+    });
+  });
 });

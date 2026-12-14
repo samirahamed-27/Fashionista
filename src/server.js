@@ -71,6 +71,29 @@ export function createApp(config = {}) {
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/api/settings") {
+      const chatId = url.searchParams.get("chatId") || "web_default";
+      const userId = hashPersonId(chatId, hashSecret);
+      sendJson(res, 200, { ok: true, settings: closet.getSettings(userId) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/settings") {
+      const raw = await readBody(req);
+      let body;
+      try {
+        body = JSON.parse(raw || "{}");
+      } catch {
+        sendJson(res, 400, { error: "invalid_json" });
+        return;
+      }
+      const chatId = String(body.chatId || "web_default");
+      const userId = hashPersonId(chatId, hashSecret);
+      const settings = closet.updateSettings(userId, body.settings || body);
+      sendJson(res, 200, { ok: true, settings });
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/api/brain") {
       const raw = await readBody(req);
       let body;
@@ -101,7 +124,12 @@ export function createApp(config = {}) {
       }
 
       const attachments = Array.isArray(body.attachments) ? body.attachments : [];
-      const outcome = await closet.handleMessage({ userId, text, attachments });
+      const outcome = await closet.handleMessage({
+        userId,
+        text,
+        attachments,
+        settings: body.settings || null,
+      });
 
       turns.record({ userId, role: "user", text, channel: "web", simulated: true });
       turns.record({ userId, role: "assistant", text: outcome.reply, channel: "web", simulated: true });
@@ -110,6 +138,7 @@ export function createApp(config = {}) {
         ok: true,
         userId,
         reply: outcome.reply,
+        settings: outcome.settings || null,
         simulated: true,
       });
       return;
