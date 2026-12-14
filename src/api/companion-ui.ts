@@ -12,12 +12,86 @@ export function renderWardrobeCompanionHtml(params: {
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fashionista — Private iMessage Outfit &amp; Capsule Stylist</title>
+  <script>
+    try {
+      if (localStorage.getItem("fashionista_theme") === "bw") {
+        document.documentElement.setAttribute("data-theme", "bw");
+      }
+    } catch (_) {}
+  </script>
   <style>
-    :root { --bg: #0f1115; --card: #181b22; --text: #f3f4f6; --muted: #9ca3af; --accent: #3b82f6; --green: #10b981; --border: #2a2f3a; }
+    :root {
+      --bg: #0f1115;
+      --card: #181b22;
+      --surface: #111318;
+      --chip-bg: #232732;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #3b82f6;
+      --green: #10b981;
+      --send-text: #052e16;
+      --border: #2a2f3a;
+      --badge-bg: #1e293b;
+      --badge-text: #93c5fd;
+      --badge-border: #334155;
+      --pill-active-bg: #1e3a8a;
+      --pill-active-text: #dbeafe;
+      --pill-active-border: #3b82f6;
+      --tip-text: #fde68a;
+      --tip-border: #854d0e;
+      --telemetry-bg: #111827;
+      --telemetry-border: #1f2937;
+      --telemetry-text: #93c5fd;
+      --cooldown-bg: #3f2d14;
+      --cooldown-text: #fcd34d;
+      --turn-user-bg: #1e293b;
+      --turn-assistant-bg: #14261f;
+      --pro-bg: #14161c;
+      --pro-border: #3f3f46;
+      --toggle-bg: #232732;
+      --toggle-text: #f3f4f6;
+      --toggle-border: #2a2f3a;
+    }
+    html[data-theme="bw"] {
+      --bg: #ffffff;
+      --card: #f5f5f5;
+      --surface: #ffffff;
+      --chip-bg: #ffffff;
+      --text: #0a0a0a;
+      --muted: #525252;
+      --accent: #0a0a0a;
+      --green: #0a0a0a;
+      --send-text: #ffffff;
+      --border: #d4d4d4;
+      --badge-bg: #f4f4f5;
+      --badge-text: #0a0a0a;
+      --badge-border: #0a0a0a;
+      --pill-active-bg: #0a0a0a;
+      --pill-active-text: #ffffff;
+      --pill-active-border: #0a0a0a;
+      --tip-text: #0a0a0a;
+      --tip-border: #0a0a0a;
+      --telemetry-bg: #f4f4f5;
+      --telemetry-border: #d4d4d4;
+      --telemetry-text: #0a0a0a;
+      --cooldown-bg: #e5e5e5;
+      --cooldown-text: #0a0a0a;
+      --turn-user-bg: #efefef;
+      --turn-assistant-bg: #f7f7f7;
+      --pro-bg: #f5f5f5;
+      --pro-border: #a3a3a3;
+      --toggle-bg: #0a0a0a;
+      --toggle-text: #ffffff;
+      --toggle-border: #0a0a0a;
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; transition: background 0.2s ease, color 0.2s ease; }
     .wrap { max-width: 780px; margin: 0 auto; padding: 28px 18px 60px; }
-    .badge { display: inline-block; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #1e293b; color: #93c5fd; border: 1px solid #334155; }
+    .top-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .badge { display: inline-block; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--badge-bg); color: var(--badge-text); border: 1px solid var(--badge-border); }
+    .theme-toggle { display: inline-flex; align-items: center; gap: 8px; background: var(--toggle-bg); color: var(--toggle-text); border: 1px solid var(--toggle-border); border-radius: 999px; padding: 6px 13px; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease; }
+    .theme-toggle:hover { border-color: var(--accent); }
+    .theme-swatch { width: 13px; height: 13px; border-radius: 50%; border: 1px solid currentColor; background: linear-gradient(90deg, #0a0a0a 50%, #ffffff 50%); flex-shrink: 0; }
     h1 { margin: 12px 0 8px; font-size: 30px; letter-spacing: -0.02em; }
     p.sub { margin: 0 0 20px; color: var(--muted); }
     .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 24px; }
@@ -25,36 +99,43 @@ export function renderWardrobeCompanionHtml(params: {
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-bottom: 20px; }
     .card h2 { margin: 0 0 10px; font-size: 18px; }
     .samples { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-    .chip { background: #232732; color: var(--text); border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
-    .photo-bar { display: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; padding: 8px 10px; border-radius: 10px; background: #111318; border: 1px solid var(--border); }
+    .chip { background: var(--chip-bg); color: var(--text); border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
+    .photo-bar { display: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; padding: 8px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
     .photo-chip { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
     .photo-chip img { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); }
     .photo-remove { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; width: 22px; height: 22px; cursor: pointer; font-size: 12px; line-height: 1; }
     .mode-pills { display: inline-flex; gap: 6px; }
-    .mode-pill { background: #232732; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; font-weight: 600; }
-    .mode-pill.active { background: #1e3a8a; color: #dbeafe; border-color: #3b82f6; }
+    .mode-pill { background: var(--chip-bg); color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; font-weight: 600; }
+    .mode-pill.active { background: var(--pill-active-bg); color: var(--pill-active-text); border-color: var(--pill-active-border); }
     form#demo-form { display: flex; gap: 8px; align-items: center; padding: 2px; border-radius: 12px; transition: background 0.15s ease; }
     form#demo-form.drag-over { background: rgba(59, 130, 246, 0.12); outline: 1px dashed var(--accent); }
-    button.attach-btn { flex-shrink: 0; background: #232732; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; cursor: pointer; font-size: 16px; line-height: 1; }
-    input[type="text"] { flex: 1; min-width: 0; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border); background: #0f1115; color: var(--text); font-size: 15px; }
-    button.send { flex-shrink: 0; background: var(--green); color: #052e16; font-weight: 700; border: none; border-radius: 10px; padding: 11px 18px; cursor: pointer; font-size: 15px; }
-    button.tip-btn { background: transparent; color: #fde68a; border: 1px solid #854d0e; border-radius: 10px; padding: 9px 14px; cursor: pointer; font-size: 13px; font-weight: 600; }
-    .reply-box { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: #111318; border: 1px solid var(--border); white-space: pre-wrap; font-size: 14px; min-height: 48px; }
-    .telemetry-pill { display: none; margin-top: 10px; padding: 6px 10px; border-radius: 999px; background: #111827; border: 1px solid #1f2937; color: #93c5fd; font-size: 12px; }
+    html[data-theme="bw"] form#demo-form.drag-over { background: rgba(10, 10, 10, 0.08); }
+    button.attach-btn { flex-shrink: 0; background: var(--chip-bg); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; cursor: pointer; font-size: 16px; line-height: 1; }
+    input[type="text"] { flex: 1; min-width: 0; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 15px; }
+    button.send { flex-shrink: 0; background: var(--green); color: var(--send-text); font-weight: 700; border: none; border-radius: 10px; padding: 11px 18px; cursor: pointer; font-size: 15px; }
+    button.tip-btn { background: transparent; color: var(--tip-text); border: 1px solid var(--tip-border); border-radius: 10px; padding: 9px 14px; cursor: pointer; font-size: 13px; font-weight: 600; }
+    .reply-box { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); white-space: pre-wrap; font-size: 14px; min-height: 48px; }
+    .telemetry-pill { display: none; margin-top: 10px; padding: 6px 10px; border-radius: 999px; background: var(--telemetry-bg); border: 1px solid var(--telemetry-border); color: var(--telemetry-text); font-size: 12px; }
     .card-img { margin-top: 12px; max-width: 320px; border-radius: 12px; border: 1px solid var(--border); display: none; }
     .closet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
-    .closet-tile { background: #111318; border: 1px solid var(--border); border-radius: 10px; padding: 8px; font-size: 12px; }
+    .closet-tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px; font-size: 12px; }
     .closet-tile img { width: 100%; height: 96px; object-fit: contain; background: #f7f5f0; border-radius: 8px; margin-bottom: 6px; }
-    .cooldown-pill { display: inline-block; margin-top: 4px; font-size: 10px; padding: 2px 6px; border-radius: 999px; background: #3f2d14; color: #fcd34d; }
+    .cooldown-pill { display: inline-block; margin-top: 4px; font-size: 10px; padding: 2px 6px; border-radius: 999px; background: var(--cooldown-bg); color: var(--cooldown-text); }
     .turn { padding: 10px 12px; border-radius: 10px; margin-bottom: 8px; font-size: 14px; white-space: pre-wrap; }
-    .turn.user { background: #1e293b; border-left: 3px solid var(--accent); }
-    .turn.assistant { background: #14261f; border-left: 3px solid var(--green); }
-    .pro-footer { border-style: dashed; border-color: #3f3f46; background: #14161c; }
+    .turn.user { background: var(--turn-user-bg); border-left: 3px solid var(--accent); }
+    .turn.assistant { background: var(--turn-assistant-bg); border-left: 3px solid var(--green); }
+    .pro-footer { border-style: dashed; border-color: var(--pro-border); background: var(--pro-bg); }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <span class="badge">Free &amp; Open · ${params.realRepliesEnabled ? "Live iMessage Mode" : "Local Simulation Mode"}</span>
+    <div class="top-bar">
+      <span class="badge">Free &amp; Open · ${params.realRepliesEnabled ? "Live iMessage Mode" : "Local Simulation Mode"}</span>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-pressed="false" onclick="toggleBwTheme()">
+        <span class="theme-swatch" aria-hidden="true"></span>
+        <span id="theme-toggle-label">Black &amp; White: Off</span>
+      </button>
+    </div>
     <h1>Fashionista</h1>
     <p class="sub">Text photos of your clothes, get weather-smart outfits &amp; multi-day trip packing capsules from your own closet.</p>
 
@@ -121,6 +202,30 @@ export function renderWardrobeCompanionHtml(params: {
   <script>
     const sessionId = localStorage.getItem("fashionista_session") || ("web_" + Math.random().toString(36).slice(2, 10));
     localStorage.setItem("fashionista_session", sessionId);
+
+    function syncThemeButton() {
+      const isBw = document.documentElement.getAttribute("data-theme") === "bw";
+      const btn = document.getElementById("theme-toggle");
+      const label = document.getElementById("theme-toggle-label");
+      if (btn) btn.setAttribute("aria-pressed", isBw ? "true" : "false");
+      if (label) label.textContent = isBw ? "Black & White: On" : "Black & White: Off";
+    }
+
+    function toggleBwTheme() {
+      const isBw = document.documentElement.getAttribute("data-theme") === "bw";
+      const next = isBw ? "color" : "bw";
+      if (next === "bw") {
+        document.documentElement.setAttribute("data-theme", "bw");
+      } else {
+        document.documentElement.removeAttribute("data-theme");
+      }
+      try {
+        localStorage.setItem("fashionista_theme", next);
+      } catch (_) {}
+      syncThemeButton();
+    }
+
+    syncThemeButton();
 
     let pendingPhoto = null;
     let selectedPhotoMode = "compare";

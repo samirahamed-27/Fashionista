@@ -11,26 +11,100 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fashionista — Private iMessage Outfit Stylist</title>
+  <script>
+    try {
+      if (localStorage.getItem("fashionista_theme") === "bw") {
+        document.documentElement.setAttribute("data-theme", "bw");
+      }
+    } catch (_) {}
+  </script>
   <style>
     :root {
       --bg: #0b0d12;
+      --bg-glow: #172033;
       --panel: #151922;
+      --panel-alpha: rgba(21, 25, 34, 0.85);
       --text: #f5f5f7;
       --muted: #9898a6;
       --border: #262b38;
+      --chip-bg: #202532;
+      --chip-hover-bg: #252c3d;
+      --badge-bg: rgba(10, 132, 255, 0.14);
+      --badge-text: #60a5fa;
+      --badge-border: rgba(10, 132, 255, 0.3);
       --imessage-blue: #0a84ff;
       --imessage-gray: #262629;
+      --btn-text: #ffffff;
       --bezel: #1c1c1e;
       --bezel-edge: #3a3a3c;
+      --iphone-shadow: 0 28px 70px rgba(0, 0, 0, 0.65), inset 0 0 0 2px #111;
+      --screen-bg: #000000;
+      --ios-chrome-bg: rgba(28, 28, 30, 0.92);
+      --ios-chrome-border: rgba(255, 255, 255, 0.08);
+      --ios-text: #ffffff;
+      --ios-status-text: #f5f5f7;
+      --ios-sub: #8e8e93;
+      --assistant-text: #f5f5f7;
+      --plus-bg: #2c2c2e;
+      --plus-text: #aeaeb2;
+      --input-bg: #1c1c1e;
+      --input-border: #38383a;
+      --avatar-bg: linear-gradient(135deg, #0a84ff, #5e5ce6);
+      --home-bar: rgba(255, 255, 255, 0.35);
+      --toggle-bg: #202532;
+      --toggle-text: #f5f5f7;
+      --toggle-border: #262b38;
+      --select-bg: #0f1115;
+    }
+    html[data-theme="bw"] {
+      --bg: #ffffff;
+      --bg-glow: #ffffff;
+      --panel: #f5f5f5;
+      --panel-alpha: #f5f5f5;
+      --text: #0a0a0a;
+      --muted: #525252;
+      --border: #d4d4d4;
+      --chip-bg: #ffffff;
+      --chip-hover-bg: #efefef;
+      --badge-bg: #f4f4f5;
+      --badge-text: #0a0a0a;
+      --badge-border: #0a0a0a;
+      --imessage-blue: #0a0a0a;
+      --imessage-gray: #e5e5e5;
+      --btn-text: #ffffff;
+      --bezel: #111111;
+      --bezel-edge: #262626;
+      --iphone-shadow: 0 24px 60px rgba(0, 0, 0, 0.22), inset 0 0 0 2px #111;
+      --screen-bg: #ffffff;
+      --ios-chrome-bg: #f5f5f5;
+      --ios-chrome-border: #e5e5e5;
+      --ios-text: #0a0a0a;
+      --ios-status-text: #0a0a0a;
+      --ios-sub: #525252;
+      --assistant-text: #0a0a0a;
+      --plus-bg: #e5e5e5;
+      --plus-text: #0a0a0a;
+      --input-bg: #f5f5f5;
+      --input-border: #d4d4d4;
+      --avatar-bg: #0a0a0a;
+      --home-bar: rgba(10, 10, 10, 0.3);
+      --toggle-bg: #0a0a0a;
+      --toggle-text: #ffffff;
+      --toggle-border: #0a0a0a;
+      --select-bg: #ffffff;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(circle at 20% 10%, #172033 0%, var(--bg) 55%);
+      background: radial-gradient(circle at 20% 10%, var(--bg-glow) 0%, var(--bg) 55%);
       color: var(--text);
       line-height: 1.45;
       min-height: 100vh;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+    html[data-theme="bw"] body {
+      background: #ffffff;
     }
     .layout {
       max-width: 1120px;
@@ -45,7 +119,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       display: none;
       align-items: center;
       gap: 8px;
-      background: #202532;
+      background: var(--chip-bg);
       color: var(--text);
       border: 1px solid var(--border);
       font-weight: 600;
@@ -74,6 +148,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         padding: 24px 16px 40px;
       }
       .info-col { text-align: center; }
+      .top-bar { justify-content: center; }
       .cta-row, .samples { justify-content: center; }
       .mobile-sim-btn { display: inline-flex; }
       .iphone-wrap {
@@ -96,15 +171,47 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         height: min(84vh, 780px);
       }
     }
+    .top-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
     .badge {
       display: inline-block;
       font-size: 12px;
       font-weight: 500;
       padding: 4px 11px;
       border-radius: 999px;
-      background: rgba(10, 132, 255, 0.14);
-      color: #60a5fa;
-      border: 1px solid rgba(10, 132, 255, 0.3);
+      background: var(--badge-bg);
+      color: var(--badge-text);
+      border: 1px solid var(--badge-border);
+    }
+    .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--toggle-bg);
+      color: var(--toggle-text);
+      border: 1px solid var(--toggle-border);
+      border-radius: 999px;
+      padding: 6px 13px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .theme-toggle:hover {
+      border-color: var(--imessage-blue);
+    }
+    .theme-swatch {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      border: 1px solid currentColor;
+      background: linear-gradient(90deg, #0a0a0a 50%, #ffffff 50%);
+      flex-shrink: 0;
     }
     h1 {
       margin: 14px 0 10px;
@@ -130,7 +237,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       align-items: center;
       gap: 8px;
       background: var(--imessage-blue);
-      color: #fff;
+      color: var(--btn-text);
       text-decoration: none;
       font-weight: 600;
       padding: 13px 20px;
@@ -140,7 +247,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     }
     .sms-btn:hover { opacity: 0.9; }
     .prompts-card {
-      background: rgba(21, 25, 34, 0.85);
+      background: var(--panel-alpha);
       border: 1px solid var(--border);
       border-radius: 16px;
       padding: 18px;
@@ -161,7 +268,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       gap: 8px;
     }
     .chip {
-      background: #202532;
+      background: var(--chip-bg);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 999px;
@@ -172,7 +279,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     }
     .chip:hover {
       border-color: var(--imessage-blue);
-      background: #252c3d;
+      background: var(--chip-hover-bg);
     }
 
     /* iPhone Mockup */
@@ -190,14 +297,14 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       border-radius: 52px;
       padding: 13px;
       border: 3px solid var(--bezel-edge);
-      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65), inset 0 0 0 2px #111;
+      box-shadow: var(--iphone-shadow);
       display: flex;
       flex-direction: column;
     }
     .iphone-screen {
       flex: 1;
       min-height: 0;
-      background: #000;
+      background: var(--screen-bg);
       border-radius: 38px;
       overflow: hidden;
       display: flex;
@@ -212,7 +319,8 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       padding: 12px 22px 6px;
       font-size: 13px;
       font-weight: 600;
-      background: rgba(28, 28, 30, 0.92);
+      color: var(--ios-status-text);
+      background: var(--ios-chrome-bg);
       position: relative;
     }
     .dynamic-island {
@@ -230,15 +338,15 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       align-items: center;
       gap: 5px;
       font-size: 11px;
-      color: #f5f5f7;
+      color: var(--ios-status-text);
     }
     .imessage-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       padding: 6px 14px 10px;
-      background: rgba(28, 28, 30, 0.92);
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: var(--ios-chrome-bg);
+      border-bottom: 1px solid var(--ios-chrome-border);
     }
     .back-chev {
       color: var(--imessage-blue);
@@ -256,7 +364,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       width: 34px;
       height: 34px;
       border-radius: 50%;
-      background: linear-gradient(135deg, #0a84ff, #5e5ce6);
+      background: var(--avatar-bg);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -267,11 +375,11 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     .contact-name {
       font-size: 12px;
       font-weight: 600;
-      color: #fff;
+      color: var(--ios-text);
     }
     .contact-sub {
       font-size: 10px;
-      color: #8e8e93;
+      color: var(--ios-sub);
     }
     .chat-thread {
       flex: 1;
@@ -282,12 +390,12 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       display: flex;
       flex-direction: column;
       gap: 6px;
-      background: #000;
+      background: var(--screen-bg);
     }
     .chat-date {
       text-align: center;
       font-size: 11px;
-      color: #8e8e93;
+      color: var(--ios-sub);
       margin: 4px 0 10px;
     }
     .msg-row {
@@ -318,12 +426,12 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     }
     .msg-row.assistant .bubble {
       background: var(--imessage-gray);
-      color: #f5f5f7;
+      color: var(--assistant-text);
       border-bottom-left-radius: 5px;
     }
     .delivered {
       font-size: 10px;
-      color: #8e8e93;
+      color: var(--ios-sub);
       margin-top: 2px;
       padding-right: 4px;
     }
@@ -355,16 +463,16 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       align-items: center;
       gap: 8px;
       padding: 8px 10px 6px;
-      background: #000;
-      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      background: var(--screen-bg);
+      border-top: 1px solid var(--ios-chrome-border);
     }
     .plus-btn {
       width: 30px;
       height: 30px;
       border-radius: 50%;
       border: none;
-      background: #2c2c2e;
-      color: #aeaeb2;
+      background: var(--plus-bg);
+      color: var(--plus-text);
       font-size: 18px;
       line-height: 1;
       cursor: pointer;
@@ -377,8 +485,8 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       flex: 1;
       display: flex;
       align-items: center;
-      background: #1c1c1e;
-      border: 1px solid #38383a;
+      background: var(--input-bg);
+      border: 1px solid var(--input-border);
       border-radius: 20px;
       padding: 4px 5px 4px 13px;
     }
@@ -387,11 +495,11 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       background: transparent;
       border: none;
       outline: none;
-      color: #fff;
+      color: var(--ios-text);
       font-size: 14px;
       padding: 4px 0;
     }
-    .input-pill input::placeholder { color: #8e8e93; }
+    .input-pill input::placeholder { color: var(--ios-sub); }
     .send-arrow {
       width: 28px;
       height: 28px;
@@ -409,7 +517,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     }
     .send-arrow:hover { opacity: 0.9; }
     .home-bar-wrap {
-      background: #000;
+      background: var(--screen-bg);
       padding: 6px 0 8px;
       display: flex;
       justify-content: center;
@@ -418,14 +526,20 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       width: 120px;
       height: 4px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.35);
+      background: var(--home-bar);
     }
   </style>
 </head>
 <body>
   <div class="layout">
     <div class="info-col">
-      <span class="badge">One Text Away · ${realRepliesEnabled ? "Live iMessage Mode" : "Local Simulation Mode"}</span>
+      <div class="top-bar">
+        <span class="badge">One Text Away · ${realRepliesEnabled ? "Live iMessage Mode" : "Local Simulation Mode"}</span>
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-pressed="false" onclick="toggleBwTheme()">
+          <span class="theme-swatch" aria-hidden="true"></span>
+          <span id="theme-toggle-label">Black &amp; White: Off</span>
+        </button>
+      </div>
       <h1>Fashionista</h1>
       <p class="sub">Text photos of your clothes to save them in a private closet. Text any occasion or fashion question to get outfit ideas from what you already own.</p>
 
@@ -459,7 +573,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 10px;">
           <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted);">
             Personality
-            <select id="setting-personality" onchange="saveSettings()" style="background:#0f1115; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
+            <select id="setting-personality" onchange="saveSettings()" style="background:var(--select-bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
               <option value="bestie">Warm Bestie</option>
               <option value="editor">Vogue Editor</option>
               <option value="minimalist">Sharp Minimalist</option>
@@ -468,7 +582,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
           </label>
           <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted);">
             Humor Level
-            <select id="setting-humor" onchange="saveSettings()" style="background:#0f1115; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
+            <select id="setting-humor" onchange="saveSettings()" style="background:var(--select-bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
               <option value="low">Low</option>
               <option value="medium" selected>Medium</option>
               <option value="high">High</option>
@@ -476,7 +590,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
           </label>
           <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted);">
             Seriousness
-            <select id="setting-seriousness" onchange="saveSettings()" style="background:#0f1115; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
+            <select id="setting-seriousness" onchange="saveSettings()" style="background:var(--select-bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
               <option value="chill">Chill</option>
               <option value="balanced" selected>Balanced</option>
               <option value="strict">Strict</option>
@@ -536,6 +650,30 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
   <script>
     const sessionId = localStorage.getItem("fashionista_session") || ("web_" + Math.random().toString(36).slice(2, 10));
     localStorage.setItem("fashionista_session", sessionId);
+
+    function syncThemeButton() {
+      const isBw = document.documentElement.getAttribute("data-theme") === "bw";
+      const btn = document.getElementById("theme-toggle");
+      const label = document.getElementById("theme-toggle-label");
+      if (btn) btn.setAttribute("aria-pressed", isBw ? "true" : "false");
+      if (label) label.textContent = isBw ? "Black & White: On" : "Black & White: Off";
+    }
+
+    function toggleBwTheme() {
+      const isBw = document.documentElement.getAttribute("data-theme") === "bw";
+      const next = isBw ? "color" : "bw";
+      if (next === "bw") {
+        document.documentElement.setAttribute("data-theme", "bw");
+      } else {
+        document.documentElement.removeAttribute("data-theme");
+      }
+      try {
+        localStorage.setItem("fashionista_theme", next);
+      } catch (_) {}
+      syncThemeButton();
+    }
+
+    syncThemeButton();
 
     function formatBubbleText(text) {
       const escaped = String(text || "")

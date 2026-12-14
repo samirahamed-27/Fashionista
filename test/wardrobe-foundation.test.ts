@@ -1922,6 +1922,9 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     assert.match(html, /id="closet-grid"/);
     assert.match(html, /My Private Closet/);
     assert.match(html, /<form id="demo-form">[\s\S]*id="photo-input"[\s\S]*<\/form>/);
+    assert.match(html, /id="theme-toggle"/);
+    assert.match(html, /html\[data-theme="bw"\]/);
+    assert.match(html, /function toggleBwTheme\(/);
   });
 
   it("validates BrainBodySchema imageBase64/photoMode, routes OutfitCritic compare vs ingest, and guards oversized payloads", async () => {

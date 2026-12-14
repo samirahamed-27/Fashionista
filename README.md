@@ -128,3 +128,10 @@ npm start               # Linq iMessage & iPhone Simulator server (src/server.js
 npm run start:wardrobe  # TypeScript Postgres/pgvector + Sharp + Nebius API (dist/api/server.js)
 npm run smoke:live      # Live end-to-end smoke check against .env Postgres + Nebius
 ```
+
+---
+
+## How It All Works (Summary)
+
+In short, Fashionista works like a personal stylist living inside iMessage and the web companion app while keeping every user's wardrobe strictly private behind an irreversible `u_<24hex>` hash. When you send a photo of your clothes, the vision model splits out every visible garment, crops and saves clean PNG cutouts, and indexes their style descriptions as `1536`-dimensional vectors in PostgreSQL (`pgvector`). Whenever you text where you are going—whether a dinner tonight or a multi-day trip—the app pulls live Open-Meteo weather, filters out hero tops, dresses, or outerwear worn in the last 48 hours, retrieves the best-matching pieces from your closet, and sends back a `1080×1350` flat-lay outfit card with one-tap `"1"`/`"2"` swaps, `"wear"` tracking, `"skip"` feedback, and photo-based `"Compare & Improve"` outfit upgrades.
+

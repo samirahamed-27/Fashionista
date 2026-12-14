@@ -271,6 +271,9 @@ describe("Fashionista iMessage Stylist", () => {
         const html = await page.text();
         assert.equal(page.status, 200);
         assert.match(html, /sms:\+15550100000\?&body=START/);
+        assert.match(html, /id="theme-toggle"/);
+        assert.match(html, /html\[data-theme="bw"\]/);
+        assert.match(html, /function toggleBwTheme\(/);
       }
     );
   });
