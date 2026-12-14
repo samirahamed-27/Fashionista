@@ -1,4 +1,5 @@
-import { analyzeClothingImageWithGemini, runStylistAgent } from "./stylist.js";
+import { analyzeClothingImageWithGemini, analyzeInspoImageWithGemini, runStylistAgent } from "./stylist.js";
+import { AESTHETIC_PLAYBOOK, detectAestheticVibe, recreateAestheticFromCloset } from "./inspo.js";
 
 /**
  * Fashionista private closet store & occasion-based outfit recommender.
@@ -440,6 +441,8 @@ export class ClosetStore {
           "- closet — view your saved clothes by category",
           "- remove: <item> — delete a saved piece",
           "- <occasion> (date night, office, wedding) — get outfits",
+          "- vibe: <style> (old money, korean minimal, streetwear, coastal linen, monochrome)",
+          "- inspo: <look> (or inspo photo) — recreate from your closet",
           "- warmer / cooler / dressier / swap — tweak the outfit",
           "- settings — view your current stylist tone",
           "- personality: bestie | editor | minimalist | hype",
@@ -511,6 +514,19 @@ export class ClosetStore {
       return { reply: `Removed "${removed.label}" from your private closet. You now have ${user.items.length} item(s).` };
     }
 
+    // Recreate Pinterest / aesthetic inspo (from text or inspo photo)
+    if (/^(vibe:|inspo:|recreate:)/i.test(trimmed)) {
+      const inspoText = trimmed.replace(/^(vibe:|inspo:|recreate:)\s*/i, "").trim();
+      const firstMediaUrl = attachments.find((a) => a?.url)?.url;
+      let queryText = inspoText;
+      if (firstMediaUrl) {
+        const visionInspo = await analyzeInspoImageWithGemini({ imageUrl: firstMediaUrl, caption: inspoText });
+        if (visionInspo?.aesthetic) queryText = `${inspoText} ${visionInspo.aesthetic}`;
+      }
+      const aesthetic = detectAestheticVibe(queryText) || AESTHETIC_PLAYBOOK.old_money;
+      return recreateAestheticFromCloset({ aesthetic, userItems: user.items, settings: user.settings });
+    }
+
     // Adding an item via photo attachment or explicit add/photo prefix
     if (attachments.length > 0 || /^(photo:|add:|closet:)/i.test(trimmed)) {
       const firstMediaUrl = attachments.find((a) => a?.url)?.url;
@@ -548,7 +564,13 @@ export class ClosetStore {
       text: trimmed,
       userItems: user.items,
       settings: user.settings,
-      recommendForOccasion: (occasion) => this.recommendOutfit(userId, occasion),
+      recommendForOccasion: (occasion) => {
+        const aesthetic = detectAestheticVibe(trimmed);
+        if (aesthetic) {
+          return recreateAestheticFromCloset({ aesthetic, userItems: user.items, settings: user.settings });
+        }
+        return this.recommendOutfit(userId, occasion);
+      },
     });
   }
 }

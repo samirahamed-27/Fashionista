@@ -552,4 +552,30 @@ describe("Fashionista iMessage Stylist", () => {
       assert.match(listData.reply, /Personality: hype/i);
     });
   });
+
+  it("recreates Pinterest-style vibes and inspo from the user's own closet", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "inspo_user";
+
+      const vibeRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "vibe: old money", seedSamples: true }),
+      });
+      const vibeData = await vibeRes.json();
+      assert.equal(vibeData.ok, true);
+      assert.match(vibeData.reply, /Old Money/i);
+      assert.match(vibeData.reply, /Navy tailored blazer/i);
+      assert.match(vibeData.reply, /Brown suede loafers/i);
+
+      const helpRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "help" }),
+      });
+      const helpData = await helpRes.json();
+      assert.match(helpData.reply, /vibe:/i);
+      assert.match(helpData.reply, /inspo:/i);
+    });
+  });
 });

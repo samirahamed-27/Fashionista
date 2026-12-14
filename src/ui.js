@@ -445,6 +445,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
           <button class="chip" type="button" onclick="sendSample('photo: navy wool coat')">photo: navy wool coat</button>
           <button class="chip" type="button" onclick="sendSample('friends birthday')">friends birthday</button>
           <button class="chip" type="button" onclick="sendSample('date night')">date night</button>
+          <button class="chip" type="button" onclick="sendSample('vibe: old money')">vibe: old money</button>
           <button class="chip" type="button" onclick="sendSample('warmer')">warmer</button>
           <button class="chip" type="button" onclick="sendSample('what colors go with olive?')">color advice</button>
           <button class="chip" type="button" onclick="sendSample('help')">help</button>

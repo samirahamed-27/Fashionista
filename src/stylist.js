@@ -193,6 +193,7 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
     "Bottom: <item>",
     "Outerwear: <item> (omit if not used)",
     "Shoes: <item>",
+    "If the user asks for a Pinterest aesthetic/vibe (e.g. Old Money, Korean Minimal, Streetwear, Coastal Linen, Monochrome) or asks to recreate an inspo look, translate that aesthetic's silhouettes and color palette using ONLY items in their Private Closet.",
     "If they ask a general fashion question (colors, dress codes, shoe pairings, wardrobe advice), answer it directly and concisely.",
     "",
     "User's Private Closet:",
@@ -304,6 +305,56 @@ export async function analyzeClothingImageWithGemini({
       color: parsed.color || "neutral",
       tags: Array.isArray(parsed.tags) ? parsed.tags : [],
     };
+  } catch {
+    return null;
+  }
+}
+
+export async function analyzeInspoImageWithGemini({
+  imageUrl,
+  caption = "",
+  apiKey = process.env.GEMINI_API_KEY || "",
+  fetchImpl = fetch,
+}) {
+  if (!apiKey || !imageUrl || !String(imageUrl).startsWith("https://")) {
+    return null;
+  }
+
+  try {
+    const imgRes = await fetchImpl(imageUrl, { signal: AbortSignal.timeout(3000) });
+    if (!imgRes.ok) return null;
+    const contentType = imgRes.headers.get("content-type") || "image/jpeg";
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    const base64Data = buf.toString("base64");
+
+    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const prompt = `Describe the fashion aesthetic and outfit formula in this Pinterest/inspiration photo. User caption: "${caption}". Return ONLY JSON: {"aesthetic": "old money|korean minimal|streetwear|coastal linen|monochrome|smart casual", "summary": "brief 1-sentence description of the outfit"}`;
+
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: prompt },
+              { inlineData: { mimeType: contentType.split(";")[0], data: base64Data } },
+            ],
+          },
+        ],
+        generationConfig: { responseMimeType: "application/json", maxOutputTokens: 160 },
+      }),
+      signal: AbortSignal.timeout(4500),
+    });
+
+    if (!res.ok) return null;
+    const data = await res.json();
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) return null;
+    return JSON.parse(text);
   } catch {
     return null;
   }
