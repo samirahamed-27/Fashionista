@@ -183,7 +183,8 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     .iphone {
       width: 430px;
       max-width: 100%;
-      height: 820px;
+      height: min(820px, calc(100vh - 72px));
+      min-height: 0;
       background: #000;
       border-radius: 52px;
       padding: 13px;
@@ -194,6 +195,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     }
     .iphone-screen {
       flex: 1;
+      min-height: 0;
       background: #000;
       border-radius: 38px;
       overflow: hidden;
@@ -202,6 +204,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       position: relative;
     }
     .ios-status {
+      flex-shrink: 0;
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -271,7 +274,9 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     }
     .chat-thread {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
       padding: 14px 12px 10px;
       display: flex;
       flex-direction: column;
@@ -342,6 +347,9 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     }
 
     .imessage-composer {
+      flex-shrink: 0;
+      position: relative;
+      z-index: 5;
       display: flex;
       align-items: center;
       gap: 8px;
@@ -424,7 +432,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         <a class="sms-btn" href="${smsHref}">Text START on iMessage</a>
         <button class="mobile-sim-btn" type="button" onclick="openSimulator()">iMessage Simulator</button>
         <span style="color: var(--muted); font-size: 13px;">
-          ${isPlaceholder ? "Simulated number (set LINQ_PHONE_E164 in .env for live iPhone)" : `Number: ${safePhone}`}
+          ${isPlaceholder ? "Preview mode · Live iMessage number coming soon" : `Number: ${safePhone}`}
         </span>
       </div>
 
@@ -508,18 +516,10 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       thread.scrollTop = thread.scrollHeight;
     }
 
-    function appendMessage(role, text, showDelivered = false, imageUrl = null) {
+    function appendMessage(role, text, showDelivered = false) {
       const thread = document.getElementById("chat-thread");
       const row = document.createElement("div");
       row.className = "msg-row " + (role === "user" ? "user" : "assistant");
-      if (imageUrl) {
-        const img = document.createElement("img");
-        img.src = imageUrl;
-        img.alt = "Generated outfit lookbook";
-        img.style.cssText = "max-width:240px; width:100%; border-radius:16px; margin-bottom:6px; border:1px solid rgba(255,255,255,0.12); display:block;";
-        img.onload = scrollThread;
-        row.appendChild(img);
-      }
       const bubble = document.createElement("div");
       bubble.className = "bubble";
       bubble.innerHTML = formatBubbleText(text);
@@ -570,7 +570,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
           appendMessage("assistant", data.reply || "Messages cleared! Tell me where you're headed or ask any fashion question.");
           return;
         }
-        appendMessage("assistant", data.reply || data.error || "No reply", false, data.imageUrl || null);
+        appendMessage("assistant", data.reply || data.error || "No reply");
       } catch (err) {
         hideTyping();
         appendMessage("assistant", "Could not reach Fashionista right now.");

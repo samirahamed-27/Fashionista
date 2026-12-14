@@ -180,8 +180,10 @@ export class ClosetStore {
     if (user.items.length > 0) return;
     const samples = [
       "[SIMULATED SAMPLE] White linen button-down shirt",
+      "[SIMULATED SAMPLE] Light blue oxford shirt",
       "[SIMULATED SAMPLE] Navy tailored blazer",
       "[SIMULATED SAMPLE] Dark olive chinos",
+      "[SIMULATED SAMPLE] Dark indigo tailored jeans",
       "[SIMULATED SAMPLE] White leather sneakers",
       "[SIMULATED SAMPLE] Brown suede loafers",
       "[SIMULATED SAMPLE] Charcoal crewneck sweater",
@@ -233,20 +235,27 @@ export class ClosetStore {
     if (swap) user.offset += 1;
 
     const buildCombo = (offset, { includeOuterwear = true } = {}) => {
-      const pickByCategory = (cat, pool) => {
-        const candidates = pool.filter((i) => i.category === cat);
+      const usedIds = new Set();
+      const pickByCategory = (cat, pool, preferWarm = false) => {
+        let candidates = pool.filter((i) => i.category === cat && !usedIds.has(i.id));
+        if (preferWarm) {
+          const warmCandidates = candidates.filter((i) => i.tags.includes("warm") || i.tags.includes("winter"));
+          if (warmCandidates.length > 0) candidates = warmCandidates;
+        }
         if (candidates.length === 0) return null;
-        return candidates[offset % candidates.length];
+        const chosen = candidates[offset % candidates.length];
+        usedIds.add(chosen.id);
+        return chosen;
       };
 
       const onePiece = pickByCategory("onepiece", matchingItems);
-      const top = pickByCategory("top", matchingItems) || pickByCategory("top", user.items);
+      const top = pickByCategory("top", matchingItems, warmer) || pickByCategory("top", user.items, warmer);
       const bottom = pickByCategory("bottom", matchingItems) || pickByCategory("bottom", user.items);
       const shoes = pickByCategory("shoes", matchingItems) || pickByCategory("shoes", user.items);
       const outerwear = !includeOuterwear
         ? null
         : warmer
-          ? user.items.find((i) => i.category === "outerwear" || i.tags.includes("warm"))
+          ? pickByCategory("outerwear", user.items, true) || pickByCategory("outerwear", user.items)
           : pickByCategory("outerwear", matchingItems);
 
       return onePiece

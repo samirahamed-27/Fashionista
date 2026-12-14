@@ -399,44 +399,31 @@ describe("Fashionista iMessage Stylist", () => {
     });
   });
 
-  it("generates and serves an outfit lookbook image on outfit recommendations", async () => {
-    const fakePngBase64 = Buffer.from("fake-png-bytes").toString("base64");
-    await withServer(
-      {
-        geminiKey: "test-gemini-key",
-        fetchImpl: async (url) => {
-          if (String(url).includes("generativelanguage.googleapis.com")) {
-            return new Response(
-              JSON.stringify({
-                candidates: [
-                  {
-                    content: {
-                      parts: [{ inlineData: { mimeType: "image/png", data: fakePngBase64 } }],
-                    },
-                  },
-                ],
-              }),
-              { status: 200 }
-            );
-          }
-          return new Response("{}", { status: 200 });
-        },
-      },
-      async (baseUrl) => {
-        const res = await fetch(`${baseUrl}/api/brain`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chatId: "photo_user", text: "date night", seedSamples: true }),
-        });
-        const data = await res.json();
-        assert.equal(data.ok, true);
-        assert.match(data.imageUrl, /^\/api\/outfit-image\/.+\.png$/);
-        assert.equal(data.imageSimulated, false);
+  it("hides developer .env hints and keeps categories and outfit options distinct", async () => {
+    await withServer({}, async (baseUrl) => {
+      const page = await fetch(`${baseUrl}/`);
+      const html = await page.text();
+      assert.doesNotMatch(html, /LINQ_PHONE_E164/i);
+      assert.doesNotMatch(html, /\.env/i);
 
-        const imgRes = await fetch(`${baseUrl}${data.imageUrl}`);
-        assert.equal(imgRes.status, 200);
-        assert.equal(imgRes.headers.get("content-type"), "image/png");
-      }
-    );
+      const res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "variety_user", text: "date night", seedSamples: true }),
+      });
+      const data = await res.json();
+      assert.match(data.reply, /Option 1/i);
+      assert.match(data.reply, /Option 2/i);
+      assert.doesNotMatch(data.reply, /Outerwear:.*button-down shirt/i);
+
+      const warmRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "variety_user", text: "warmer", seedSamples: true }),
+      });
+      const warmData = await warmRes.json();
+      assert.match(warmData.reply, /warmer layer/i);
+      assert.match(warmData.reply, /sweater|blazer/i);
+    });
   });
 });
