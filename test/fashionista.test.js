@@ -274,6 +274,9 @@ describe("Fashionista iMessage Stylist", () => {
         assert.match(html, /id="theme-toggle"/);
         assert.match(html, /html\[data-theme="bw"\]/);
         assert.match(html, /function toggleBwTheme\(/);
+        for (const match of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) {
+          assert.doesNotThrow(() => new Function(match[1]));
+        }
       }
     );
   });

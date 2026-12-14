@@ -1925,6 +1925,9 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
     assert.match(html, /id="theme-toggle"/);
     assert.match(html, /html\[data-theme="bw"\]/);
     assert.match(html, /function toggleBwTheme\(/);
+    for (const match of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) {
+      assert.doesNotThrow(() => new Function(match[1] ?? ""));
+    }
   });
 
   it("validates BrainBodySchema imageBase64/photoMode, routes OutfitCritic compare vs ingest, and guards oversized payloads", async () => {

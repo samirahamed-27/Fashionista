@@ -274,7 +274,7 @@ export function renderWardrobeCompanionHtml(params: {
     }
 
     async function handleSelectedFile(file) {
-      if (!file || !/^image\/(jpeg|png|webp)$/.test(file.type)) return;
+      if (!file || !/^image\\/(jpeg|png|webp)$/.test(file.type)) return;
       try {
         const compressed = await compressImageFile(file);
         pendingPhoto = compressed;
