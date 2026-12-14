@@ -170,7 +170,7 @@ const SERIOUSNESS_PROMPTS = {
   strict: "Be direct, disciplined, and strict about dress codes, proportions, and polish.",
 };
 
-async function callExternalLLM({ text, userItems, apiKey, provider, settings = {} }) {
+async function callExternalLLM({ text, userItems, apiKey, provider, settings = {}, history = [] }) {
   const closetList =
     userItems.length > 0
       ? userItems.map((i) => `- ${i.label} (${i.category}, color: ${i.color || "neutral"}, tags: ${(i.tags || []).join("/")})`).join("\n")
@@ -184,17 +184,11 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
     personalityLine,
     humorLine,
     seriousnessLine,
-    "Answer any fashion, styling, or occasion question naturally—never ask for preset inputs.",
-    "When recommending outfits from the user's closet, ONLY use items listed in their Private Closet below (never invent clothes they don't own).",
-    "Give 2 distinct outfit options when their closet has enough pieces (avoid repeating the exact same top and bottom in both options), and briefly explain why each outfit works for the occasion.",
-    "Strictly match each item's category label: keep shirts and sweaters under Top:, and only put coats, jackets, or blazers under Outerwear:.",
-    "Right after each outfit suggestion and its reasoning, always include a clean piece-by-piece breakdown of the clothes in that outfit on separate lines using labels like:",
-    "Top: <item>",
-    "Bottom: <item>",
-    "Outerwear: <item> (omit if not used)",
-    "Shoes: <item>",
-    "If the user asks for a Pinterest aesthetic/vibe (e.g. Old Money, Korean Minimal, Streetwear, Coastal Linen, Monochrome) or asks to recreate an inspo look, translate that aesthetic's silhouettes and color palette using ONLY items in their Private Closet.",
-    "If they ask a general fashion question (colors, dress codes, shoe pairings, wardrobe advice), answer it directly and concisely.",
+    "Understand the user's occasion, mood, weather, or style inspiration naturally—never require special commands or rigid phrasing.",
+    "When recommending an outfit, ONLY use items listed in their Private Closet below (never invent clothes they do not own). If their closet is missing something essential for that occasion, tell them honestly what is missing.",
+    "Choose the single best outfit (or 2 distinct options if helpful) and explain naturally why those pieces work together. Do not repeat a robotic template.",
+    "Always list the chosen pieces clearly by category (Top, Bottom, Outerwear if used, Shoes) so it is easy to scan, and never put shirts or sweaters under Outerwear.",
+    "You are trained on timeless Pinterest-style aesthetics (Old Money, Korean Minimal, Streetwear, Coastal Linen, Monochrome, Smart Casual)—apply that styling taste naturally whenever relevant.",
     "",
     "User's Private Closet:",
     closetList,
@@ -203,12 +197,19 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
   if (provider === "gemini") {
     const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const contents = [
+      ...history.slice(-6).map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: m.text }],
+      })),
+      { role: "user", parts: [{ text }] },
+    ];
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text }] }],
+        contents,
         generationConfig: {
           maxOutputTokens: 1024,
           temperature: 0.7,
@@ -360,7 +361,7 @@ export async function analyzeInspoImageWithGemini({
   }
 }
 
-export async function runStylistAgent({ text, userItems, recommendForOccasion, settings = {} }) {
+export async function runStylistAgent({ text, userItems, recommendForOccasion, settings = {}, history = [] }) {
   const geminiKey = process.env.GEMINI_API_KEY;
   const openaiKey = process.env.OPENAI_API_KEY;
 
@@ -368,7 +369,7 @@ export async function runStylistAgent({ text, userItems, recommendForOccasion, s
     try {
       const provider = geminiKey ? "gemini" : "openai";
       const apiKey = geminiKey || openaiKey;
-      const llmReply = await callExternalLLM({ text, userItems, apiKey, provider, settings });
+      const llmReply = await callExternalLLM({ text, userItems, apiKey, provider, settings, history });
       if (llmReply) {
         const lowerReply = llmReply.toLowerCase();
         const matchedItems = (userItems || []).filter((item) => {

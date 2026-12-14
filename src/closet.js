@@ -195,6 +195,7 @@ export class ClosetStore {
         items: [],
         lastOccasion: null,
         offset: 0,
+        history: [],
         settings: {
           humor: "medium",
           seriousness: "balanced",
@@ -514,21 +515,11 @@ export class ClosetStore {
       return { reply: `Removed "${removed.label}" from your private closet. You now have ${user.items.length} item(s).` };
     }
 
-    // Recreate Pinterest / aesthetic inspo (from text or inspo photo)
-    if (/^(vibe:|inspo:|recreate:)/i.test(trimmed)) {
-      const inspoText = trimmed.replace(/^(vibe:|inspo:|recreate:)\s*/i, "").trim();
-      const firstMediaUrl = attachments.find((a) => a?.url)?.url;
-      let queryText = inspoText;
-      if (firstMediaUrl) {
-        const visionInspo = await analyzeInspoImageWithGemini({ imageUrl: firstMediaUrl, caption: inspoText });
-        if (visionInspo?.aesthetic) queryText = `${inspoText} ${visionInspo.aesthetic}`;
-      }
-      const aesthetic = detectAestheticVibe(queryText) || AESTHETIC_PLAYBOOK.old_money;
-      return recreateAestheticFromCloset({ aesthetic, userItems: user.items, settings: user.settings });
-    }
+    const hasExternalAI = Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY);
 
-    // Adding an item via photo attachment or explicit add/photo prefix
-    if (attachments.length > 0 || /^(photo:|add:|closet:)/i.test(trimmed)) {
+    // Adding an item via photo attachment (unless explicitly asking to recreate inspo)
+    const isInspoIntent = /^(vibe:|inspo:|recreate:)/i.test(trimmed) || (attachments.length > 0 && /(inspo|recreate|match this|like this)/i.test(trimmed));
+    if (!isInspoIntent && (attachments.length > 0 || /^(photo:|add:|closet:)/i.test(trimmed))) {
       const firstMediaUrl = attachments.find((a) => a?.url)?.url;
       const visionTag = firstMediaUrl
         ? await analyzeClothingImageWithGemini({ imageUrl: firstMediaUrl, caption: trimmed })
@@ -541,36 +532,62 @@ export class ClosetStore {
       );
       return {
         addedItem: item,
-        reply: `Saved "${item.label}" (${item.category}, ${item.color}, ${item.tags.join("/")}) to your private closet. You now have ${user.items.length} item(s). Text an occasion when you are ready for an outfit!`,
+        reply: `Saved "${item.label}" (${item.category}, ${item.color}, ${item.tags.join("/")}) to your private closet. You now have ${user.items.length} item(s). Tell me where you're headed anytime!`,
       };
     }
 
-    // Follow-ups on the last occasion
-    if (user.lastOccasion && /(warmer|cold|chilly|layer|jacket)/i.test(trimmed)) {
-      return this.recommendOutfit(userId, user.lastOccasion, { warmer: true });
-    }
-    if (user.lastOccasion && /(cooler|lighter|hot|breathable|remove layer)/i.test(trimmed)) {
-      return this.recommendOutfit(userId, user.lastOccasion, { cooler: true });
-    }
-    if (user.lastOccasion && /(dressier|fancier|formal|elevate|dress up)/i.test(trimmed)) {
-      return this.recommendOutfit(userId, user.lastOccasion, { dressier: true });
-    }
-    if (user.lastOccasion && /(swap|different|another|else|change)/i.test(trimmed)) {
-      return this.recommendOutfit(userId, user.lastOccasion, { swap: true });
+    // If an inspo image is attached, analyze it for context
+    let promptText = trimmed;
+    if (isInspoIntent && attachments.length > 0) {
+      const firstMediaUrl = attachments.find((a) => a?.url)?.url;
+      if (firstMediaUrl) {
+        const visionInspo = await analyzeInspoImageWithGemini({ imageUrl: firstMediaUrl, caption: trimmed });
+        if (visionInspo) {
+          promptText = `${trimmed} (Inspo photo aesthetic: ${visionInspo.aesthetic || ""}, ${visionInspo.summary || ""})`;
+        }
+      }
     }
 
-    // Delegate any free-form occasion, typo, or general fashion question to the stylist agent
-    return runStylistAgent({
-      text: trimmed,
+    // When an AI key is active, let the AI handle all outfit, vibe, and follow-up requests naturally without rigid syntax
+    if (!hasExternalAI) {
+      if (/^(vibe:|inspo:|recreate:)/i.test(trimmed)) {
+        const aesthetic = detectAestheticVibe(promptText) || AESTHETIC_PLAYBOOK.old_money;
+        return recreateAestheticFromCloset({ aesthetic, userItems: user.items, settings: user.settings });
+      }
+      if (user.lastOccasion && /(warmer|cold|chilly|layer|jacket)/i.test(trimmed)) {
+        return this.recommendOutfit(userId, user.lastOccasion, { warmer: true });
+      }
+      if (user.lastOccasion && /(cooler|lighter|hot|breathable|remove layer)/i.test(trimmed)) {
+        return this.recommendOutfit(userId, user.lastOccasion, { cooler: true });
+      }
+      if (user.lastOccasion && /(dressier|fancier|formal|elevate|dress up)/i.test(trimmed)) {
+        return this.recommendOutfit(userId, user.lastOccasion, { dressier: true });
+      }
+      if (user.lastOccasion && /(swap|different|another|else|change)/i.test(trimmed)) {
+        return this.recommendOutfit(userId, user.lastOccasion, { swap: true });
+      }
+    }
+
+    // Delegate natural-language occasion, inspo, and follow-up requests to the AI stylist
+    const result = await runStylistAgent({
+      text: promptText,
       userItems: user.items,
       settings: user.settings,
+      history: user.history,
       recommendForOccasion: (occasion) => {
-        const aesthetic = detectAestheticVibe(trimmed);
+        const aesthetic = detectAestheticVibe(promptText);
         if (aesthetic) {
           return recreateAestheticFromCloset({ aesthetic, userItems: user.items, settings: user.settings });
         }
         return this.recommendOutfit(userId, occasion);
       },
     });
+
+    if (result?.reply) {
+      user.history.push({ role: "user", text: promptText }, { role: "assistant", text: result.reply });
+      if (user.history.length > 10) user.history = user.history.slice(-10);
+    }
+
+    return result;
   }
 }
