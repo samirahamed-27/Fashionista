@@ -57,8 +57,8 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       --select-bg: #0f1115;
     }
     html[data-theme="bw"] {
-      --bg: #ffffff;
-      --bg-glow: #ffffff;
+      --bg: #fffff0;
+      --bg-glow: #fffff0;
       --panel: #f5f5f5;
       --panel-alpha: #f5f5f5;
       --text: #0a0a0a;
@@ -104,7 +104,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       transition: background 0.2s ease, color 0.2s ease;
     }
     html[data-theme="bw"] body {
-      background: #ffffff;
+      background: #fffff0;
     }
     .layout {
       max-width: 1120px;
