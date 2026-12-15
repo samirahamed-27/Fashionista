@@ -108,12 +108,17 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
     }
     .layout {
       max-width: 1120px;
+      width: 100%;
       margin: 0 auto;
       padding: 32px 24px 48px;
       display: grid;
       grid-template-columns: 1fr 430px;
       gap: 40px;
       align-items: center;
+    }
+    .info-col {
+      min-width: 0;
+      width: 100%;
     }
     .mobile-sim-btn {
       display: none;
@@ -140,36 +145,6 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
-    }
-    @media (max-width: 860px) {
-      .layout {
-        grid-template-columns: 1fr;
-        justify-items: center;
-        padding: 24px 16px 40px;
-      }
-      .info-col { text-align: center; }
-      .top-bar { justify-content: center; }
-      .cta-row, .samples { justify-content: center; }
-      .mobile-sim-btn { display: inline-flex; }
-      .iphone-wrap {
-        display: none;
-        position: fixed;
-        inset: 0;
-        z-index: 999;
-        background: rgba(0, 0, 0, 0.86);
-        backdrop-filter: blur(8px);
-        padding: 16px 12px;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-      }
-      .iphone-wrap.open { display: flex; }
-      .mobile-close-btn { display: inline-block; }
-      .iphone {
-        width: 100%;
-        max-width: 410px;
-        height: min(84vh, 780px);
-      }
     }
     .top-bar {
       display: flex;
@@ -300,6 +275,36 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       box-shadow: var(--iphone-shadow);
       display: flex;
       flex-direction: column;
+    }
+    @media (max-width: 860px) {
+      .layout {
+        grid-template-columns: 1fr;
+        justify-items: center;
+        padding: 24px 16px 40px;
+      }
+      .info-col { text-align: center; }
+      .top-bar { justify-content: center; }
+      .cta-row, .samples { justify-content: center; }
+      .mobile-sim-btn { display: inline-flex; }
+      .iphone-wrap {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 999;
+        background: rgba(0, 0, 0, 0.86);
+        backdrop-filter: blur(8px);
+        padding: 16px 12px;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+      .iphone-wrap.open { display: flex; }
+      .mobile-close-btn { display: inline-block; }
+      .iphone {
+        width: 100%;
+        max-width: 410px;
+        height: min(84dvh, 780px);
+      }
     }
     .iphone-screen {
       flex: 1;
