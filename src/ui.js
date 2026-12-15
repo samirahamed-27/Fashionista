@@ -94,6 +94,14 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       --select-bg: #ffffff;
     }
     * { box-sizing: border-box; }
+    ::selection {
+      background: var(--imessage-blue);
+      color: #fff;
+    }
+    :focus-visible {
+      outline: 2px solid var(--imessage-blue);
+      outline-offset: 2px;
+    }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
@@ -451,13 +459,17 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       height: 6px;
       border-radius: 50%;
       background: #8e8e93;
-      animation: bounce 1.2s infinite ease-in-out;
+      animation: typingPulse 1.2s infinite cubic-bezier(0.22, 1, 0.36, 1);
     }
     .typing-dots span:nth-child(2) { animation-delay: 0.2s; }
     .typing-dots span:nth-child(3) { animation-delay: 0.4s; }
-    @keyframes bounce {
+    @keyframes typingPulse {
       0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
-      30% { transform: translateY(-4px); opacity: 1; }
+      30% { transform: translateY(-3px); opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .typing-dots span { animation: none; opacity: 0.7; }
+      body, .chip, .sms-btn, .theme-toggle { transition: none; }
     }
 
     .imessage-composer {
@@ -494,6 +506,10 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       border: 1px solid var(--input-border);
       border-radius: 20px;
       padding: 4px 5px 4px 13px;
+      transition: border-color 0.15s ease;
+    }
+    .input-pill:focus-within {
+      border-color: var(--imessage-blue);
     }
     .input-pill input {
       flex: 1;
@@ -504,6 +520,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       font-size: 14px;
       padding: 4px 0;
     }
+    .input-pill input:focus-visible { outline: none; }
     .input-pill input::placeholder { color: var(--ios-sub); }
     .send-arrow {
       width: 28px;
@@ -519,8 +536,62 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
+      transition: opacity 0.15s ease;
     }
-    .send-arrow:hover { opacity: 0.9; }
+    .send-arrow:hover:not(:disabled) { opacity: 0.9; }
+    .send-arrow:disabled { opacity: 0.45; cursor: not-allowed; }
+    .clear-chat-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: var(--imessage-blue);
+      font-size: 16px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .clear-chat-btn:hover { background: rgba(128, 128, 128, 0.14); }
+    .chat-thread {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(142, 142, 147, 0.4) transparent;
+    }
+    .chat-thread::-webkit-scrollbar { width: 5px; }
+    .chat-thread::-webkit-scrollbar-thumb {
+      background: rgba(142, 142, 147, 0.4);
+      border-radius: 999px;
+    }
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .setting-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .setting-select {
+      background: var(--select-bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .setting-select:hover { border-color: var(--imessage-blue); }
+    .settings-status {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 8px;
+      min-height: 16px;
+    }
     .home-bar-wrap {
       background: var(--screen-bg);
       padding: 6px 0 8px;
@@ -560,49 +631,44 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         <h2>Try it on the iPhone simulator</h2>
         <p>Pre-loaded with sample closet items for this browser session. Tap a quick text or type anything in the iMessage bar.</p>
         <div class="samples">
-          <button class="chip" type="button" onclick="sendSample('START')">START</button>
-          <button class="chip" type="button" onclick="sendSample('photo: navy wool coat')">photo: navy wool coat</button>
           <button class="chip" type="button" onclick="sendSample('friends birthday')">friends birthday</button>
           <button class="chip" type="button" onclick="sendSample('date night')">date night</button>
           <button class="chip" type="button" onclick="sendSample('vibe: old money')">vibe: old money</button>
-          <button class="chip" type="button" onclick="sendSample('warmer')">warmer</button>
-          <button class="chip" type="button" onclick="sendSample('what colors go with olive?')">color advice</button>
-          <button class="chip" type="button" onclick="sendSample('help')">help</button>
-          <button class="chip" type="button" onclick="sendSample('refresh')">refresh</button>
+          <button class="chip" type="button" onclick="sendSample('photo: navy wool coat')">+ navy wool coat</button>
         </div>
       </div>
 
       <div class="prompts-card" style="margin-top: 16px;">
         <h2>Stylist Settings</h2>
         <p>Customize how Fashionista talks to you.</p>
-        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 10px;">
-          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted);">
+        <div class="settings-grid">
+          <label class="setting-field">
             Personality
-            <select id="setting-personality" onchange="saveSettings()" style="background:var(--select-bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
+            <select id="setting-personality" class="setting-select" onchange="saveSettings()">
               <option value="bestie">Warm Bestie</option>
               <option value="editor">Vogue Editor</option>
               <option value="minimalist">Sharp Minimalist</option>
               <option value="hype">Hype Stylist</option>
             </select>
           </label>
-          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted);">
+          <label class="setting-field">
             Humor Level
-            <select id="setting-humor" onchange="saveSettings()" style="background:var(--select-bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
+            <select id="setting-humor" class="setting-select" onchange="saveSettings()">
               <option value="low">Low</option>
               <option value="medium" selected>Medium</option>
               <option value="high">High</option>
             </select>
           </label>
-          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted);">
+          <label class="setting-field">
             Seriousness
-            <select id="setting-seriousness" onchange="saveSettings()" style="background:var(--select-bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 9px; font-size:13px;">
+            <select id="setting-seriousness" class="setting-select" onchange="saveSettings()">
               <option value="chill">Chill</option>
               <option value="balanced" selected>Balanced</option>
               <option value="strict">Strict</option>
             </select>
           </label>
         </div>
-        <div id="settings-status" style="font-size:11px; color:var(--muted); margin-top:8px;"></div>
+        <div id="settings-status" class="settings-status" aria-live="polite"></div>
       </div>
     </div>
 
@@ -620,16 +686,16 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         </div>
 
         <div class="imessage-header">
-          <div class="back-chev">‹</div>
+          <div class="back-chev" aria-hidden="true">‹</div>
           <div class="contact-center">
-            <div class="avatar">F</div>
+            <div class="avatar" aria-hidden="true">F</div>
             <div class="contact-name">Fashionista</div>
             <div class="contact-sub">iMessage</div>
           </div>
-          <div style="width: 32px;"></div>
+          <button class="clear-chat-btn" type="button" title="Clear messages" aria-label="Clear messages" onclick="sendMessage('refresh')">↻</button>
         </div>
 
-        <div id="chat-thread" class="chat-thread">
+        <div id="chat-thread" class="chat-thread" aria-live="polite">
           <div class="chat-date">iMessage · Today</div>
           <div class="msg-row assistant">
             <div class="bubble">Hey! Tell me where you're headed (like "friends birthday" or "date night"), ask any fashion question, or tap + to add a piece to your closet.</div>
@@ -637,10 +703,10 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         </div>
 
         <form id="demo-form" class="imessage-composer">
-          <button class="plus-btn" type="button" title="Add closet item" onclick="prefillPhoto()">+</button>
+          <button class="plus-btn" type="button" title="Add closet item" aria-label="Add closet item" onclick="prefillPhoto()">+</button>
           <div class="input-pill">
-            <input id="msg-input" type="text" value="" placeholder="iMessage" autocomplete="off" />
-            <button class="send-arrow" type="submit" aria-label="Send">↑</button>
+            <input id="msg-input" type="text" value="" placeholder="iMessage" aria-label="Message Fashionista" autocomplete="off" />
+            <button id="send-btn" class="send-arrow" type="submit" aria-label="Send message">↑</button>
           </div>
         </form>
 
@@ -764,7 +830,14 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
 
     loadSavedSettings();
 
+    let isSending = false;
+
     async function sendMessage(text) {
+      if (isSending) return;
+      isSending = true;
+      const sendBtn = document.getElementById("send-btn");
+      if (sendBtn) sendBtn.disabled = true;
+
       const input = document.getElementById("msg-input");
       input.value = "";
       document.querySelectorAll(".delivered").forEach(el => el.remove());
@@ -795,17 +868,33 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       } catch (err) {
         hideTyping();
         appendMessage("assistant", "Could not reach Fashionista right now.");
+      } finally {
+        isSending = false;
+        if (sendBtn) sendBtn.disabled = false;
       }
     }
 
     function openSimulator() {
-      document.getElementById("iphone-wrap").classList.add("open");
+      const wrap = document.getElementById("iphone-wrap");
+      wrap.classList.add("open");
+      wrap.setAttribute("role", "dialog");
+      wrap.setAttribute("aria-modal", "true");
       scrollThread();
     }
 
     function closeSimulator() {
-      document.getElementById("iphone-wrap").classList.remove("open");
+      const wrap = document.getElementById("iphone-wrap");
+      wrap.classList.remove("open");
+      wrap.removeAttribute("role");
+      wrap.removeAttribute("aria-modal");
     }
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        const wrap = document.getElementById("iphone-wrap");
+        if (wrap && wrap.classList.contains("open")) closeSimulator();
+      }
+    });
 
     function sendSample(text) {
       openSimulator();
