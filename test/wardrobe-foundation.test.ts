@@ -1354,6 +1354,7 @@ describe("Fashionista Core Wardrobe & Vector Foundation", () => {
       outfitCardComposer,
       breezeClient: liveBreeze,
       stripeService: new StripePassService({ secretKey: "", webhookSecret: "" }),
+      phoneE164: "+15550100000",
       localCutoutsDir: tmpDir,
     });
 
