@@ -441,6 +441,38 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       margin-bottom: 6px;
       object-fit: cover;
     }
+    .staged-photo-bar {
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      background: var(--ios-chrome-bg);
+      border-top: 1px solid var(--ios-chrome-border);
+      font-size: 12px;
+      color: var(--ios-sub);
+    }
+    .staged-photo-bar.show { display: flex; }
+    .staged-photo-thumb {
+      width: 40px;
+      height: 40px;
+      border-radius: 8px;
+      object-fit: cover;
+      flex-shrink: 0;
+    }
+    .staged-photo-remove {
+      margin-left: auto;
+      background: var(--plus-bg);
+      color: var(--plus-text);
+      border: none;
+      border-radius: 999px;
+      width: 24px;
+      height: 24px;
+      font-size: 14px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
     .msg-row.user .bubble {
       background: var(--imessage-blue);
       color: #fff;
@@ -846,6 +878,12 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
           </div>
         </div>
 
+        <div id="staged-photo-bar" class="staged-photo-bar" aria-live="polite">
+          <img id="staged-photo-thumb" class="staged-photo-thumb" alt="Selected photo preview" />
+          <span>Photo attached — type e.g. "break down &amp; save" or "review", then tap ↑</span>
+          <button class="staged-photo-remove" type="button" aria-label="Remove attached photo" onclick="clearStagedPhoto()">×</button>
+        </div>
+
         <form id="demo-form" class="imessage-composer">
           <input id="photo-file-input" type="file" accept="image/*" hidden onchange="handlePhotoSelected(event)" />
           <button class="plus-btn" type="button" title="Upload clothing photo" aria-label="Upload clothing photo" onclick="openPhotoPicker()">+</button>
@@ -1164,15 +1202,31 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
       });
     }
 
+    let pendingPhotoDataUrl = "";
+
+    function clearStagedPhoto() {
+      pendingPhotoDataUrl = "";
+      const bar = document.getElementById("staged-photo-bar");
+      const thumb = document.getElementById("staged-photo-thumb");
+      if (bar) bar.classList.remove("show");
+      if (thumb) thumb.src = "";
+    }
+
     async function handlePhotoSelected(event) {
       const file = event.target?.files?.[0];
       if (!file) return;
-      const input = document.getElementById("msg-input");
-      const caption = input ? input.value.trim() : "";
       event.target.value = "";
       try {
         const dataUrl = await resizeImageToDataUrl(file);
-        if (dataUrl) await sendMessage(caption, dataUrl);
+        if (dataUrl) {
+          pendingPhotoDataUrl = dataUrl;
+          const bar = document.getElementById("staged-photo-bar");
+          const thumb = document.getElementById("staged-photo-thumb");
+          if (thumb) thumb.src = dataUrl;
+          if (bar) bar.classList.add("show");
+          const input = document.getElementById("msg-input");
+          if (input) input.focus();
+        }
       } catch {
         appendMessage("assistant", "Could not read that image file. Try a JPEG or PNG photo.");
       }
@@ -1194,7 +1248,11 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
       e.preventDefault();
       const input = document.getElementById("msg-input");
       const text = input.value.trim();
-      if (text) sendMessage(text);
+      if (text || pendingPhotoDataUrl) {
+        const photo = pendingPhotoDataUrl;
+        clearStagedPhoto();
+        sendMessage(text, photo);
+      }
     });
 
     refreshTurns();

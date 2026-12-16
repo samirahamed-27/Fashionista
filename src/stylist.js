@@ -68,6 +68,9 @@ function extractOccasionPhrase(text) {
 export function inferOccasionFromText(text) {
   const lower = String(text || "").toLowerCase().trim();
   if (!lower) return null;
+  if (/\b(break\s*down|breakdown|add\s*(?:it|this|pieces)?\s*to\s*(?:my\s*)?closet|save\s*to\s*closet|review\s*(?:this|my|the)?\s*(?:fit|outfit))\b/i.test(lower)) {
+    return null;
+  }
 
   for (const rule of OCCASION_PATTERNS) {
     if (rule.regex.test(lower)) {
@@ -176,7 +179,7 @@ const SERIOUSNESS_PROMPTS = {
 async function callExternalLLM({ text, userItems, apiKey, provider, settings = {}, profile = {}, history = [], webInspo = null }) {
   const closetList =
     userItems.length > 0
-      ? userItems.map((i) => `- ${i.label} (${i.category}, color: ${i.color || "neutral"}, texture: ${i.texture || "cotton"}, tags: ${(i.tags || []).join("/")})`).join("\n")
+      ? userItems.map((i) => `- ${i.label.replace(/^\[SIMULATED SAMPLE\]\s*/i, "")} (${i.category}, color: ${i.color || "neutral"}, texture: ${i.texture || "cotton"}, tags: ${(i.tags || []).join("/")})`).join("\n")
       : "(Closet is currently empty)";
 
   const personalityLine = PERSONALITY_PROMPTS[settings.personality] || PERSONALITY_PROMPTS.bestie;
@@ -354,10 +357,9 @@ export async function analyzeClothingImageWithGemini({
           responseMimeType: "application/json",
           maxOutputTokens: 220,
           temperature: 0.1,
-          thinkingConfig: { thinkingBudget: 0 },
         },
       }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!res.ok) return null;
@@ -404,11 +406,13 @@ export async function analyzeOutfitBreakdownWithGemini({
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const prompt = [
-      `Break down ALL visible clothing items, footwear, legwear, bags, and accessories in this photo. Caption: "${caption}".`,
-      `Return ONLY valid JSON: {"items": [{"label": "descriptive item name", "category": "top|bottom|legwear|outerwear|onepiece|shoes|bag|accessory|unsure", "color": "primary color", "texture": "denim|linen|wool|knit|leather|suede|silk|sheer|corduroy|fleece|nylon|cotton|structured", "tags": ["formal|smart|casual|athletic|winter|warm|summer"], "confident": true}]}`,
+      `Recognize EVERY visible clothing piece, footwear, legwear, bag, and accessory in this outfit photo (e.g., shirt/top, pants/skirt/shorts, stockings/legwear, jacket/outerwear, shoes, bag, belt/accessories). Caption: "${caption}".`,
+      `For each piece, inspect its exact color, garment type/cut, texture, and category, then generate a clean descriptive name (like "Beige wide-leg cargo pants", "Brown leather loafers", or "White cotton crew tee").`,
+      `Return ONLY valid JSON: {"items": [{"label": "clean descriptive name", "category": "top|bottom|legwear|outerwear|onepiece|shoes|bag|accessory|unsure", "color": "primary color", "texture": "denim|linen|wool|knit|leather|suede|silk|sheer|corduroy|fleece|nylon|cotton|structured", "tags": ["formal|smart|casual|athletic|winter|warm|summer"], "confident": true}]}`,
       `Rules:`,
-      `- Include every distinct visible garment (e.g., layered tops, skirt + pants, stockings under skirt/shorts, jacket, shoes, bag).`,
       `- Use "legwear" for stockings, tights, fishnets, socks, leg warmers, or leggings.`,
+      `- Use "bag" for totes, crossbodies, backpacks, clutches, or shoulder bags.`,
+      `- Use "accessory" for belts, hats, sunglasses, jewelry, scarves, or watches.`,
       `- If any piece is ambiguous, set its category to "unsure" and confident to false.`,
     ].join("\n");
 
@@ -419,12 +423,11 @@ export async function analyzeOutfitBreakdownWithGemini({
         contents: [{ role: "user", parts: [{ text: prompt }, { inlineData }] }],
         generationConfig: {
           responseMimeType: "application/json",
-          maxOutputTokens: 520,
+          maxOutputTokens: 600,
           temperature: 0.1,
-          thinkingConfig: { thinkingBudget: 0 },
         },
       }),
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!res.ok) return null;
@@ -484,7 +487,7 @@ export async function reviewOutfitWithGemini({
     const theoryBlock = buildFashionTheoryPrompt(profile);
     const closetList =
       userItems.length > 0
-        ? userItems.map((i) => `- ${i.label} (${i.category}, ${i.color}, ${i.texture || "cotton"})`).join("\n")
+        ? userItems.map((i) => `- ${i.label.replace(/^\[SIMULATED SAMPLE\]\s*/i, "")} (${i.category}, ${i.color}, ${i.texture || "cotton"})`).join("\n")
         : "(Closet is empty)";
 
     const prompt = [
@@ -510,10 +513,9 @@ export async function reviewOutfitWithGemini({
         generationConfig: {
           maxOutputTokens: 450,
           temperature: 0.7,
-          thinkingConfig: { thinkingBudget: 0 },
         },
       }),
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!res.ok) return null;

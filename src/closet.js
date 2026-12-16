@@ -182,8 +182,12 @@ function detectOccasion(text) {
   return null;
 }
 
+function cleanDisplayLabel(label) {
+  return String(label || "").replace(/^\[SIMULATED SAMPLE\]\s*/i, "").trim();
+}
+
 function formatItemList(items) {
-  const labels = items.map((i) => i.label);
+  const labels = items.map((i) => cleanDisplayLabel(i.label));
   if (labels.length === 1) return labels[0];
   if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
   return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
@@ -191,7 +195,7 @@ function formatItemList(items) {
 
 function formatOutfitBreakdown(items) {
   return items
-    .map((item) => `${CATEGORY_LABELS[item.category] || "Item"}: ${item.label}`)
+    .map((item) => `${CATEGORY_LABELS[item.category] || "Item"}: ${cleanDisplayLabel(item.label)}`)
     .join("\n");
 }
 
@@ -263,6 +267,7 @@ export class ClosetStore {
         history: [],
         pendingCategoryItem: null,
         pendingOutfitPhoto: null,
+        lastPhoto: null,
         settings: {
           humor: "medium",
           seriousness: "balanced",
@@ -487,37 +492,35 @@ export class ClosetStore {
     let tonePrefix = "";
     if (personality === "editor") tonePrefix = "Editorial edit: ";
     else if (personality === "minimalist") tonePrefix = "Minimalist pick: ";
-    else if (personality === "hype") tonePrefix = "You are going to own the room! ";
-
-    let humorNote = "";
-    if (humor === "high") humorNote = " (Your closet is doing serious heavy lifting today!)";
-
-    let seriousNote = "";
-    if (seriousness === "strict") seriousNote = " Stick strictly to these exact proportions and pieces.";
+    else if (personality === "hype") tonePrefix = "You're gonna crush this! ";
 
     const intro = warmer
-      ? `${tonePrefix}Got it—let's add a warmer layer for your ${occasionRule.label} so you're comfortable:${humorNote}${seriousNote}`
+      ? `${tonePrefix}Added a warmer layer for your ${occasionRule.label}:`
       : cooler
-        ? `${tonePrefix}Got it—let's keep it lighter and cooler for your ${occasionRule.label}:${humorNote}${seriousNote}`
+        ? `${tonePrefix}Lighter and cooler picks for your ${occasionRule.label}:`
         : dressier
-          ? `${tonePrefix}Sure thing—let's dress it up a notch for your ${occasionRule.label}:${humorNote}${seriousNote}`
+          ? `${tonePrefix}Let's dress it up for your ${occasionRule.label}:`
           : swap
-            ? `${tonePrefix}Sure thing, let's switch it up for your ${occasionRule.label}. Here's what I'd pull instead:${humorNote}${seriousNote}`
+            ? `${tonePrefix}Fresh mix for your ${occasionRule.label}:`
             : combos.length > 1
-              ? `${tonePrefix}For ${occasionRule.label}, here are a couple of looks I'd put together from your closet:${humorNote}${seriousNote}`
-              : `${tonePrefix}For ${occasionRule.label}, here's what I'd wear from your closet:${humorNote}${seriousNote}`;
+              ? `${tonePrefix}Here are ${combos.length} looks for ${occasionRule.label}:`
+              : `${tonePrefix}Here's what I'd wear for ${occasionRule.label}:`;
+
+    const toneFooter = [];
+    if (humor === "high") toneFooter.push("Your closet is putting in work today.");
+    if (seriousness === "strict") toneFooter.push("Stick strictly to these exact proportions and pieces.");
 
     const formattedOptions = combos.map((items, idx) => {
       const reason = explainOutfit(items, occasionRule, { warmer, optionIndex: idx });
       const breakdown = formatOutfitBreakdown(items);
-      if (combos.length === 1) {
-        return `Go with ${formatItemList(items)}.\nWhy I picked this: ${reason}\n${breakdown}`;
-      }
-      const lead = idx === 0 ? "Option 1 — Go with" : "Option 2 — Or try";
-      return `${lead} ${formatItemList(items)}.\nWhy I picked this: ${reason}\n${breakdown}`;
+      const header = combos.length === 1 ? "Look" : `Option ${idx + 1}`;
+      return `${header}\n${breakdown}\n\nWhy I picked this: ${reason}`;
     });
 
-    const outro = `If you want to tweak either one, just say "swap" for a fresh mix or "warmer" if you need an extra layer.`;
+    const outro = [
+      ...toneFooter,
+      `Say "swap" for another mix or "warmer" to add a layer.`,
+    ].join(" ");
 
     return {
       ok: true,
@@ -807,8 +810,49 @@ export class ClosetStore {
 
     // Adding an item or analyzing an outfit via uploaded photo, MMS attachment, or explicit photo:/add: prefix
     const isInspoIntent = /^(vibe:|inspo:|recreate:)/i.test(trimmed) || ((attachments.length > 0 || imageDataUrl) && /(inspo|recreate|match this|like this)/i.test(trimmed));
+    const hasNewPhoto = Boolean(imageDataUrl || attachments.some((a) => a?.url));
+    const followUpReview = !hasNewPhoto && /\b(review|rate|critique|roast|fit check|outfit check|feedback)\b/i.test(trimmed) && /\b(it|this|outfit|fit|photo|look)\b/i.test(trimmed);
+    const followUpBreakdown = !hasNewPhoto && /\b(break\s*down|breakdown|add\s*(?:it|this|pieces)?\s*to\s*(?:my\s*)?closet|save\s*(?:it|this|pieces))\b/i.test(trimmed);
+
+    if (!isInspoIntent && (followUpReview || followUpBreakdown)) {
+      if (!user.lastPhoto) {
+        return {
+          reply: "Send an outfit photo first (tap +), and I'll break it down into pieces or review it for you!",
+        };
+      }
+      const { imageUrl: lastUrl, imageDataUrl: lastDataUrl } = user.lastPhoto;
+      if (followUpReview) {
+        const review = await outfitReviewer({
+          imageUrl: lastUrl,
+          imageDataUrl: lastDataUrl,
+          caption: trimmed,
+          userItems: user.items,
+          settings: user.settings,
+          profile: user.profile,
+        });
+        return {
+          reviewedOutfit: true,
+          reply: review || "I couldn't review that photo—try uploading it again with a note!",
+        };
+      }
+      const breakdown = await outfitAnalyzer({
+        imageUrl: lastUrl,
+        imageDataUrl: lastDataUrl,
+        caption: trimmed,
+      });
+      if (breakdown?.items?.length > 0) {
+        return this.saveBreakdownItems(userId, breakdown.items);
+      }
+      return {
+        reply: "I couldn't separate individual pieces from that photo—try uploading closer shots of each piece or typing 'photo: <item>'.",
+      };
+    }
+
     if (!isInspoIntent && (imageDataUrl || attachments.length > 0 || /^(photo:|add:|closet:)/i.test(trimmed))) {
       const firstMediaUrl = attachments.find((a) => a?.url)?.url || "";
+      if (imageDataUrl || firstMediaUrl) {
+        user.lastPhoto = { imageUrl: firstMediaUrl, imageDataUrl };
+      }
       const wantsReview = (imageDataUrl || firstMediaUrl) &&
         /\b(review|rate|critique|roast|fit check|outfit check|feedback|how do i look|how does this look)\b/i.test(trimmed);
       const wantsBreakdownSave = (imageDataUrl || firstMediaUrl) &&
@@ -838,6 +882,9 @@ export class ClosetStore {
         if (breakdown?.items?.length > 0) {
           return this.saveBreakdownItems(userId, breakdown.items);
         }
+        return {
+          reply: "I couldn't read the individual clothing pieces from that photo—please try sending a clearer photo!",
+        };
       }
 
       // If no explicit mode was stated on a real photo upload, check if it's a full multi-piece outfit

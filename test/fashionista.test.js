@@ -920,6 +920,20 @@ describe("Fashionista iMessage Stylist", () => {
         });
         const followData = await followRes.json();
         assert.match(followData.reply, /saved 3 piece\(s\)/i);
+
+        // 4. Single-item upload followed by follow-up "break down the outfit and add it to my closet" remembers lastPhoto
+        await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId: "remember_photo_user", text: "", imageDataUrl: fakeDataUrl }),
+        });
+        const memRes = await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId: "remember_photo_user", text: "break down the outfit and add it to my closet" }),
+        });
+        const memData = await memRes.json();
+        assert.match(memData.reply, /saved 3 piece\(s\)/i);
       }
     );
   });
