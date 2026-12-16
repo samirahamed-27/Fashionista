@@ -147,15 +147,18 @@ export function createApp(config = {}) {
       }
 
       const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+      const imageDataUrl = typeof body.imageDataUrl === "string" ? body.imageDataUrl : "";
       const outcome = await closet.handleMessage({
         userId,
         text,
         attachments,
+        imageDataUrl,
         settings: body.settings || null,
         profile: body.profile || null,
+        imageAnalyzer: config.imageAnalyzer,
       });
 
-      turns.record({ userId, role: "user", text, channel: "web", simulated: true });
+      turns.record({ userId, role: "user", text: text || (imageDataUrl ? "[uploaded clothing photo]" : ""), channel: "web", simulated: true });
       turns.record({ userId, role: "assistant", text: outcome.reply, channel: "web", simulated: true });
 
       sendJson(res, 200, {

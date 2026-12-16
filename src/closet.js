@@ -221,6 +221,7 @@ export class ClosetStore {
         lastOccasion: null,
         offset: 0,
         history: [],
+        pendingCategoryItem: null,
         settings: {
           humor: "medium",
           seriousness: "balanced",
@@ -479,7 +480,15 @@ export class ClosetStore {
   /**
    * Handle an incoming message for a specific isolated userId.
    */
-  async handleMessage({ userId, text = "", attachments = [], settings = null, profile = null }) {
+  async handleMessage({
+    userId,
+    text = "",
+    attachments = [],
+    imageDataUrl = "",
+    settings = null,
+    profile = null,
+    imageAnalyzer = analyzeClothingImageWithGemini,
+  }) {
     const user = this.getOrCreateUser(userId);
     if (settings && typeof settings === "object") {
       this.updateSettings(userId, settings);
@@ -641,17 +650,65 @@ export class ClosetStore {
 
     const hasExternalAI = Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY);
 
-    // Adding an item via photo attachment (unless explicitly asking to recreate inspo)
-    const isInspoIntent = /^(vibe:|inspo:|recreate:)/i.test(trimmed) || (attachments.length > 0 && /(inspo|recreate|match this|like this)/i.test(trimmed));
-    if (!isInspoIntent && (attachments.length > 0 || /^(photo:|add:|closet:)/i.test(trimmed))) {
-      const firstMediaUrl = attachments.find((a) => a?.url)?.url;
-      const visionTag = firstMediaUrl
-        ? await analyzeClothingImageWithGemini({ imageUrl: firstMediaUrl, caption: trimmed })
+    // Resolve pending category clarification if the AI wasn't sure about the last uploaded item
+    if (user.pendingCategoryItem && !imageDataUrl && attachments.length === 0) {
+      const catMatch = trimmed.match(/\b(top|bottom|legwear|outerwear|onepiece|one-piece|shoes|shoe|accessory|accessories)\b/i);
+      if (catMatch) {
+        let chosenCat = catMatch[1].toLowerCase();
+        if (chosenCat === "one-piece") chosenCat = "onepiece";
+        if (chosenCat === "shoe") chosenCat = "shoes";
+        if (chosenCat === "accessories") chosenCat = "accessory";
+        const pending = user.pendingCategoryItem;
+        user.pendingCategoryItem = null;
+        const item = this.addItem(userId, pending.label, 1, {
+          label: pending.label,
+          category: chosenCat,
+          color: pending.color,
+          tags: pending.tags,
+        });
+        return {
+          addedItem: item,
+          reply: `Got it! Saved "${item.label}" under ${CATEGORY_LABELS[item.category] || item.category} (${item.color}). You now have ${user.items.length} item(s).`,
+        };
+      }
+    }
+
+    // Adding an item via uploaded photo, MMS attachment, or explicit photo:/add: prefix
+    const isInspoIntent = /^(vibe:|inspo:|recreate:)/i.test(trimmed) || ((attachments.length > 0 || imageDataUrl) && /(inspo|recreate|match this|like this)/i.test(trimmed));
+    if (!isInspoIntent && (imageDataUrl || attachments.length > 0 || /^(photo:|add:|closet:)/i.test(trimmed))) {
+      const firstMediaUrl = attachments.find((a) => a?.url)?.url || "";
+      const visionTag = (imageDataUrl || firstMediaUrl)
+        ? await imageAnalyzer({ imageUrl: firstMediaUrl, imageDataUrl, caption: trimmed })
         : null;
+
+      if (visionTag && (!visionTag.confident || visionTag.category === "unsure")) {
+        user.pendingCategoryItem = {
+          label: visionTag.label,
+          color: visionTag.color || "neutral",
+          tags: visionTag.tags || [],
+        };
+        return {
+          needsCategory: true,
+          pendingItem: user.pendingCategoryItem,
+          reply: [
+            `I spotted "${visionTag.label}" in your photo, but I'm not sure which category fits it best.`,
+            "",
+            "Which category should I put it under?",
+            "• top",
+            "• bottom",
+            "• legwear (stockings, tights, socks)",
+            "• outerwear",
+            "• onepiece (dress, jumpsuit)",
+            "• shoes",
+            "• accessory",
+          ].join("\n"),
+        };
+      }
+
       const item = this.addItem(
         userId,
-        trimmed || "Photo item",
-        attachments.length,
+        trimmed || visionTag?.label || "Photo item",
+        imageDataUrl ? 1 : attachments.length,
         visionTag || {}
       );
       return {

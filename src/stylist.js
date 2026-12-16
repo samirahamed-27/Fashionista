@@ -299,26 +299,44 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
 }
 
 export async function analyzeClothingImageWithGemini({
-  imageUrl,
+  imageUrl = "",
+  imageDataUrl = "",
   caption = "",
   apiKey = process.env.GEMINI_API_KEY || "",
   fetchImpl = fetch,
 }) {
-  if (!apiKey || !imageUrl || !String(imageUrl).startsWith("https://")) {
-    return null;
-  }
+  if (!apiKey) return null;
+
+  let mimeType = "image/jpeg";
+  let base64Data = "";
 
   try {
-    const imgRes = await fetchImpl(imageUrl, { signal: AbortSignal.timeout(3000) });
-    if (!imgRes.ok) return null;
-    const contentType = imgRes.headers.get("content-type") || "image/jpeg";
-    const buf = Buffer.from(await imgRes.arrayBuffer());
-    const base64Data = buf.toString("base64");
+    if (imageDataUrl && String(imageDataUrl).startsWith("data:image/")) {
+      const m = String(imageDataUrl).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (!m) return null;
+      mimeType = m[1];
+      base64Data = m[2];
+    } else if (imageUrl && String(imageUrl).startsWith("https://")) {
+      const imgRes = await fetchImpl(imageUrl, { signal: AbortSignal.timeout(4000) });
+      if (!imgRes.ok) return null;
+      mimeType = (imgRes.headers.get("content-type") || "image/jpeg").split(";")[0];
+      const buf = Buffer.from(await imgRes.arrayBuffer());
+      base64Data = buf.toString("base64");
+    } else {
+      return null;
+    }
 
-    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-    const prompt = `Identify the clothing item in this photo. User caption: "${caption}". Return ONLY valid JSON with keys: {"label": "short descriptive name like Navy wool blazer", "category": "top|bottom|outerwear|onepiece|shoes|accessory", "color": "primary color", "tags": ["formal|smart|casual|athletic|winter|warm|summer"]}.`;
+    const prompt = [
+      `Analyze this clothing or fashion item photo. User caption: "${caption}".`,
+      `Return ONLY valid JSON with keys:`,
+      `{"label": "short descriptive name like Black full-length stockings or Oversized denim jacket", "category": "top|bottom|legwear|outerwear|onepiece|shoes|accessory|unsure", "color": "primary color", "tags": ["formal|smart|casual|athletic|winter|warm|summer"], "confident": true}`,
+      `Rules:`,
+      `- Use "legwear" for stockings, tights, fishnets, socks, or leg warmers.`,
+      `- If the item does not clearly fit any of top, bottom, legwear, outerwear, onepiece, shoes, or accessory—or you are unsure—set "category" to "unsure" and "confident" to false.`,
+    ].join("\n");
 
     const res = await fetchImpl(url, {
       method: "POST",
@@ -329,26 +347,40 @@ export async function analyzeClothingImageWithGemini({
             role: "user",
             parts: [
               { text: prompt },
-              { inlineData: { mimeType: contentType.split(";")[0], data: base64Data } },
+              { inlineData: { mimeType, data: base64Data } },
             ],
           },
         ],
-        generationConfig: { responseMimeType: "application/json", maxOutputTokens: 200 },
+        generationConfig: {
+          responseMimeType: "application/json",
+          maxOutputTokens: 220,
+          temperature: 0.1,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
       }),
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(8000),
     });
 
     if (!res.ok) return null;
     const data = await res.json();
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    const text = (data?.candidates?.[0]?.content?.parts || [])
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("")
+      .trim();
     if (!text) return null;
     const parsed = JSON.parse(text);
     if (!parsed?.label) return null;
+    const validCategories = ["top", "bottom", "legwear", "outerwear", "onepiece", "shoes", "accessory", "unsure"];
+    const cat = validCategories.includes(String(parsed.category || "").toLowerCase())
+      ? String(parsed.category).toLowerCase()
+      : "unsure";
     return {
       label: String(parsed.label).trim(),
-      category: parsed.category || "top",
+      category: cat,
       color: parsed.color || "neutral",
       tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+      confident: parsed.confident !== false && cat !== "unsure",
     };
   } catch {
     return null;

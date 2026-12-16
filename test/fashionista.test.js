@@ -779,4 +779,52 @@ describe("Fashionista iMessage Stylist", () => {
     assert.equal(luxorRes.instagram.length, 1);
     assert.equal(luxorRes.snippets.length, 2);
   });
+
+  it("analyzes uploaded photo data URLs and asks user for category when AI is unsure", async () => {
+    let callCount = 0;
+    const mockAnalyzer = async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return { label: "Cropped charcoal knit vest", category: "top", color: "charcoal", tags: ["smart"], confident: true };
+      }
+      return { label: "Mystery metallic harness wrap", category: "unsure", color: "silver", tags: ["casual"], confident: false };
+    };
+
+    await withServer({ imageAnalyzer: mockAnalyzer }, async (baseUrl) => {
+      const chatId = "photo_upload_user";
+      const fakeDataUrl = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/";
+
+      // 1. Confident upload -> saved directly
+      const r1 = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "", imageDataUrl: fakeDataUrl }),
+      });
+      const d1 = await r1.json();
+      assert.equal(d1.ok, true);
+      assert.match(d1.reply, /Cropped charcoal knit vest/i);
+      assert.match(d1.reply, /\(top,/i);
+
+      // 2. Unsure upload -> asks user which category
+      const r2 = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "", imageDataUrl: fakeDataUrl }),
+      });
+      const d2 = await r2.json();
+      assert.equal(d2.ok, true);
+      assert.match(d2.reply, /Which category should I put it under/i);
+
+      // 3. User replies with category -> saved under that category
+      const r3 = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "accessory" }),
+      });
+      const d3 = await r3.json();
+      assert.equal(d3.ok, true);
+      assert.match(d3.reply, /Mystery metallic harness wrap/i);
+      assert.match(d3.reply, /Accessory/i);
+    });
+  });
 });

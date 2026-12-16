@@ -433,6 +433,14 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       white-space: pre-wrap;
       word-wrap: break-word;
     }
+    .bubble-img {
+      display: block;
+      max-width: 100%;
+      max-height: 220px;
+      border-radius: 12px;
+      margin-bottom: 6px;
+      object-fit: cover;
+    }
     .msg-row.user .bubble {
       background: var(--imessage-blue);
       color: #fff;
@@ -795,8 +803,8 @@ Ask naturally for any occasion (like <em>friends birthday</em> or <em>date night
 
 <strong>Commands:</strong>
 
-• <strong>photo: &lt;item&gt;</strong> (or tap <strong>+</strong>)
-  Save clothes to your private closet.
+• <strong>Tap +</strong> (or type <strong>photo: &lt;item&gt;</strong>)
+  Upload a real clothing photo — Gemini AI analyzes &amp; saves it to the right category (or asks you if unsure).
 
 • <strong>closet</strong>
   View your saved clothes grouped by category.
@@ -839,7 +847,8 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
         </div>
 
         <form id="demo-form" class="imessage-composer">
-          <button class="plus-btn" type="button" title="Add closet item" aria-label="Add closet item" onclick="prefillPhoto()">+</button>
+          <input id="photo-file-input" type="file" accept="image/*" hidden onchange="handlePhotoSelected(event)" />
+          <button class="plus-btn" type="button" title="Upload clothing photo" aria-label="Upload clothing photo" onclick="openPhotoPicker()">+</button>
           <div class="input-pill">
             <input id="msg-input" type="text" value="" placeholder="iMessage" aria-label="Message Fashionista" autocomplete="off" />
             <button id="send-btn" class="send-arrow" type="submit" aria-label="Send message">↑</button>
@@ -897,13 +906,24 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
       thread.scrollTop = thread.scrollHeight;
     }
 
-    function appendMessage(role, text, showDelivered = false) {
+    function appendMessage(role, text, showDelivered = false, imageDataUrl = "") {
       const thread = document.getElementById("chat-thread");
       const row = document.createElement("div");
       row.className = "msg-row " + (role === "user" ? "user" : "assistant");
       const bubble = document.createElement("div");
       bubble.className = "bubble";
-      bubble.innerHTML = formatBubbleText(text);
+      if (imageDataUrl) {
+        const img = document.createElement("img");
+        img.className = "bubble-img";
+        img.src = imageDataUrl;
+        img.alt = "Uploaded clothing item";
+        bubble.appendChild(img);
+      }
+      if (text) {
+        const span = document.createElement("span");
+        span.innerHTML = formatBubbleText(text);
+        bubble.appendChild(span);
+      }
       row.appendChild(bubble);
       if (role === "user" && showDelivered) {
         const del = document.createElement("div");
@@ -1023,7 +1043,7 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
 
     let isSending = false;
 
-    async function sendMessage(text) {
+    async function sendMessage(text, imageDataUrl = "") {
       if (isSending) return;
       isSending = true;
       const sendBtn = document.getElementById("send-btn");
@@ -1032,7 +1052,7 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
       const input = document.getElementById("msg-input");
       input.value = "";
       document.querySelectorAll(".delivered").forEach(el => el.remove());
-      appendMessage("user", text, true);
+      appendMessage("user", text || (imageDataUrl ? "" : ""), true, imageDataUrl);
       showTyping();
       const startedAt = Date.now();
 
@@ -1040,7 +1060,14 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
         const res = await fetch("/api/brain", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chatId: sessionId, text, seedSamples: true, settings: getSelectedSettings(), profile: getProfileFormValues() })
+          body: JSON.stringify({
+            chatId: sessionId,
+            text,
+            imageDataUrl,
+            seedSamples: true,
+            settings: getSelectedSettings(),
+            profile: getProfileFormValues()
+          })
         });
         const data = await res.json();
         const elapsed = Date.now() - startedAt;
@@ -1108,10 +1135,47 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
       sendMessage(text);
     }
 
-    function prefillPhoto() {
+    function openPhotoPicker() {
+      const picker = document.getElementById("photo-file-input");
+      if (picker) picker.click();
+    }
+
+    function resizeImageToDataUrl(file, maxSide = 1024) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("read_failed"));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => resolve(String(reader.result || ""));
+          img.onload = () => {
+            const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+            const w = Math.max(1, Math.round(img.width * scale));
+            const h = Math.max(1, Math.round(img.height * scale));
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL("image/jpeg", 0.84));
+          };
+          img.src = String(reader.result || "");
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function handlePhotoSelected(event) {
+      const file = event.target?.files?.[0];
+      if (!file) return;
       const input = document.getElementById("msg-input");
-      input.value = "photo: ";
-      input.focus();
+      const caption = input ? input.value.trim() : "";
+      event.target.value = "";
+      try {
+        const dataUrl = await resizeImageToDataUrl(file);
+        if (dataUrl) await sendMessage(caption, dataUrl);
+      } catch {
+        appendMessage("assistant", "Could not read that image file. Try a JPEG or PNG photo.");
+      }
     }
 
     async function refreshTurns() {
