@@ -94,6 +94,29 @@ export function createApp(config = {}) {
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/api/profile") {
+      const chatId = url.searchParams.get("chatId") || "web_default";
+      const userId = hashPersonId(chatId, hashSecret);
+      sendJson(res, 200, { ok: true, profile: closet.getProfile(userId) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/profile") {
+      const raw = await readBody(req);
+      let body;
+      try {
+        body = JSON.parse(raw || "{}");
+      } catch {
+        sendJson(res, 400, { error: "invalid_json" });
+        return;
+      }
+      const chatId = String(body.chatId || "web_default");
+      const userId = hashPersonId(chatId, hashSecret);
+      const profile = closet.updateProfile(userId, body.profile || body);
+      sendJson(res, 200, { ok: true, profile });
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/api/brain") {
       const raw = await readBody(req);
       let body;
@@ -129,6 +152,7 @@ export function createApp(config = {}) {
         text,
         attachments,
         settings: body.settings || null,
+        profile: body.profile || null,
       });
 
       turns.record({ userId, role: "user", text, channel: "web", simulated: true });
@@ -139,6 +163,8 @@ export function createApp(config = {}) {
         userId,
         reply: outcome.reply,
         settings: outcome.settings || null,
+        profile: outcome.profile || null,
+        openProfile: Boolean(outcome.openProfile),
         simulated: true,
       });
       return;

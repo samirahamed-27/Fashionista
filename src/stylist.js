@@ -172,7 +172,7 @@ const SERIOUSNESS_PROMPTS = {
   strict: "Be direct, disciplined, and strict about dress codes, proportions, and polish.",
 };
 
-async function callExternalLLM({ text, userItems, apiKey, provider, settings = {}, history = [], webInspo = null }) {
+async function callExternalLLM({ text, userItems, apiKey, provider, settings = {}, profile = {}, history = [], webInspo = null }) {
   const closetList =
     userItems.length > 0
       ? userItems.map((i) => `- ${i.label} (${i.category}, color: ${i.color || "neutral"}, tags: ${(i.tags || []).join("/")})`).join("\n")
@@ -181,6 +181,22 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
   const personalityLine = PERSONALITY_PROMPTS[settings.personality] || PERSONALITY_PROMPTS.bestie;
   const humorLine = HUMOR_PROMPTS[settings.humor] || HUMOR_PROMPTS.medium;
   const seriousnessLine = SERIOUSNESS_PROMPTS[settings.seriousness] || SERIOUSNESS_PROMPTS.balanced;
+
+  const profileLines = [
+    profile.gender ? `Gender: ${profile.gender}` : null,
+    profile.age ? `Age: ${profile.age}` : null,
+    profile.height ? `Height: ${profile.height}` : null,
+    profile.weight ? `Weight: ${profile.weight}` : null,
+    profile.bodyType ? `Body type: ${profile.bodyType}` : null,
+    profile.detailedBodyType ? `Detailed proportions: ${profile.detailedBodyType}` : null,
+    profile.usualClothing ? `Usually wears: ${profile.usualClothing}` : null,
+    profile.styleGoal ? `How they want to change their style: ${profile.styleGoal}` : null,
+  ].filter(Boolean);
+
+  const profileBlock =
+    profileLines.length > 0
+      ? `\n\nUser Personal Profile (tailor fits, proportions, silhouettes, and styling direction to this person):\n${profileLines.map((l) => `- ${l}`).join("\n")}`
+      : "";
 
   const inspoBlock =
     webInspo?.ok && webInspo.snippets?.length > 0
@@ -194,12 +210,13 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
     "Understand the user's occasion, mood, weather, or style inspiration naturally—never require special commands or rigid phrasing.",
     "When recommending an outfit, ONLY use items listed in their Private Closet below (never invent clothes they do not own). If their closet is missing something essential for that occasion, tell them honestly what is missing.",
     "Choose the single best outfit (or 2 distinct options if helpful) and explain naturally why those pieces work together. Do not repeat a robotic template.",
+    "If the User Personal Profile is provided, personalize your fit, proportion, layering, and styling advice specifically for their body type, height, weight, detailed proportions, age, and style goal.",
     "Always list the chosen pieces clearly by category (Top, Bottom, Outerwear if used, Shoes) so it is easy to scan, and never put shirts or sweaters under Outerwear.",
     "You are trained on timeless Pinterest-style aesthetics (Old Money, Korean Minimal, Streetwear, Coastal Linen, Monochrome, Smart Casual)—apply that styling taste naturally whenever relevant.",
     "Keep replies punchy and iMessage-length (under 140 words) so they are quick to read.",
     "",
     "User's Private Closet:",
-    closetList + inspoBlock,
+    closetList + profileBlock + inspoBlock,
   ].join("\n");
 
   if (provider === "gemini") {
@@ -379,7 +396,7 @@ export async function analyzeInspoImageWithGemini({
 
 let luxorBalanceEmpty = false;
 
-export async function runStylistAgent({ text, userItems, recommendForOccasion, settings = {}, history = [] }) {
+export async function runStylistAgent({ text, userItems, recommendForOccasion, settings = {}, profile = {}, history = [] }) {
   const nebiusKey = process.env.NEBIUS_API_KEY;
   const nebiusModel = process.env.NEBIUS_MODEL_ID;
   const geminiKey = process.env.GEMINI_API_KEY;
@@ -398,7 +415,7 @@ export async function runStylistAgent({ text, userItems, recommendForOccasion, s
     try {
       const provider = nebiusKey && nebiusModel ? "nebius" : geminiKey ? "gemini" : "openai";
       const apiKey = provider === "nebius" ? nebiusKey : geminiKey || openaiKey;
-      const llmReply = await callExternalLLM({ text, userItems, apiKey, provider, settings, history, webInspo });
+      const llmReply = await callExternalLLM({ text, userItems, apiKey, provider, settings, profile, history, webInspo });
       if (llmReply) {
         const lowerReply = llmReply.toLowerCase();
         const matchedItems = (userItems || []).filter((item) => {
@@ -441,7 +458,20 @@ export async function runStylistAgent({ text, userItems, recommendForOccasion, s
   // 3. Free-form occasion detection (handles typos like "friends burthday", arbitrary events, etc.)
   const occasion = inferOccasionFromText(text);
   if (occasion) {
-    return recommendForOccasion(occasion);
+    const rec = recommendForOccasion(occasion);
+    if (rec?.ok && (profile.styleGoal || profile.bodyType || profile.detailedBodyType)) {
+      const fitNotes = [];
+      if (profile.detailedBodyType) {
+        fitNotes.push(`Tailored for your proportions (${profile.detailedBodyType})`);
+      } else if (profile.bodyType) {
+        fitNotes.push(`Tailored for a ${profile.bodyType} frame`);
+      }
+      if (profile.styleGoal) {
+        fitNotes.push(`leaning toward your "${profile.styleGoal}" style goal`);
+      }
+      rec.reply = `${rec.reply}\n\nFit note: ${fitNotes.join(", ")}.`;
+    }
+    return rec;
   }
 
   // 4. General fashion fallback (never forces preset inputs)

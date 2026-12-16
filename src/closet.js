@@ -201,9 +201,43 @@ export class ClosetStore {
           seriousness: "balanced",
           personality: "bestie",
         },
+        profile: {
+          gender: "",
+          age: "",
+          usualClothing: "",
+          styleGoal: "",
+          height: "",
+          weight: "",
+          bodyType: "",
+          detailedBodyType: "",
+        },
       });
     }
     return this.users.get(userId);
+  }
+
+  getProfile(userId) {
+    return { ...this.getOrCreateUser(userId).profile };
+  }
+
+  updateProfile(userId, partial = {}) {
+    const user = this.getOrCreateUser(userId);
+    const fields = [
+      "gender",
+      "age",
+      "usualClothing",
+      "styleGoal",
+      "height",
+      "weight",
+      "bodyType",
+      "detailedBodyType",
+    ];
+    for (const field of fields) {
+      if (partial[field] !== undefined && partial[field] !== null) {
+        user.profile[field] = String(partial[field]).trim().slice(0, 240);
+      }
+    }
+    return { ...user.profile };
   }
 
   getSettings(userId) {
@@ -417,10 +451,13 @@ export class ClosetStore {
   /**
    * Handle an incoming message for a specific isolated userId.
    */
-  async handleMessage({ userId, text = "", attachments = [], settings = null }) {
+  async handleMessage({ userId, text = "", attachments = [], settings = null, profile = null }) {
     const user = this.getOrCreateUser(userId);
     if (settings && typeof settings === "object") {
       this.updateSettings(userId, settings);
+    }
+    if (profile && typeof profile === "object") {
+      this.updateProfile(userId, profile);
     }
     const trimmed = String(text || "").trim();
 
@@ -446,11 +483,88 @@ export class ClosetStore {
           "- inspo: <look> (or inspo photo) — recreate from your closet",
           "- warmer / cooler / dressier / swap — tweak the outfit",
           "- settings — view your current stylist tone",
+          "- profile — view or set your personal style & body profile",
           "- personality: bestie | editor | minimalist | hype",
           "- humor: low | medium | high",
           "- seriousness: chill | balanced | strict",
           "- refresh — clear chat messages",
         ].join("\n"),
+      };
+    }
+
+    if (/^(profile|my profile|setup profile)$/i.test(trimmed)) {
+      const p = user.profile;
+      const hasAny = Object.values(p).some(Boolean);
+      const lines = hasAny
+        ? [
+            "Your Style & Body Profile:",
+            p.gender ? `- Gender: ${p.gender}` : null,
+            p.age ? `- Age: ${p.age}` : null,
+            p.height ? `- Height: ${p.height}` : null,
+            p.weight ? `- Weight: ${p.weight}` : null,
+            p.bodyType ? `- Body type: ${p.bodyType}` : null,
+            p.detailedBodyType ? `- Detailed body type: ${p.detailedBodyType}` : null,
+            p.usualClothing ? `- Usually wears: ${p.usualClothing}` : null,
+            p.styleGoal ? `- Style goal: ${p.styleGoal}` : null,
+            "",
+            'To update, text e.g.: "profile: gender=male, age=24, height=5\'10, weight=72kg, body=athletic, usual=streetwear, goal=smart casual, details=broad shoulders, slim waist"',
+          ].filter((l) => l !== null)
+        : [
+            "No style profile saved yet. Tell me about you so I can tailor fits and proportions!",
+            'Text: "profile: gender=..., age=..., height=..., weight=..., body=..., usual=..., goal=..., details=..."',
+            "(Optional fields: usual, goal, and details—e.g. 'belly is big but hands are skinny' or 'thin with wider hips').",
+          ];
+      return {
+        profile: { ...p },
+        openProfile: true,
+        reply: lines.join("\n"),
+      };
+    }
+
+    if (/^profile\s*:/i.test(trimmed)) {
+      const raw = trimmed.replace(/^profile\s*:\s*/i, "").trim();
+      const keyMap = {
+        gender: "gender",
+        sex: "gender",
+        age: "age",
+        height: "height",
+        ht: "height",
+        weight: "weight",
+        wt: "weight",
+        body: "bodyType",
+        bodytype: "bodyType",
+        "body type": "bodyType",
+        usual: "usualClothing",
+        usually: "usualClothing",
+        wear: "usualClothing",
+        clothing: "usualClothing",
+        usualclothing: "usualClothing",
+        goal: "styleGoal",
+        style: "styleGoal",
+        stylegoal: "styleGoal",
+        change: "styleGoal",
+        details: "detailedBodyType",
+        detail: "detailedBodyType",
+        detailed: "detailedBodyType",
+        detailedbodytype: "detailedBodyType",
+        "detailed body type": "detailedBodyType",
+      };
+      const patch = {};
+      const parts = raw.split(/\s*[;\n]\s*|\s*,\s*(?=[a-zA-Z ]+\s*[:=])/);
+      for (const part of parts) {
+        const m = part.match(/^([a-zA-Z ]+?)\s*[:=]\s*(.+)$/);
+        if (m) {
+          const mapped = keyMap[m[1].trim().toLowerCase()];
+          if (mapped) patch[mapped] = m[2].trim();
+        }
+      }
+      if (Object.keys(patch).length === 0 && raw) {
+        patch.detailedBodyType = raw;
+      }
+      const updated = this.updateProfile(userId, patch);
+      return {
+        profile: updated,
+        reply: "Got it! I saved your personal style profile and will tailor future outfits to your proportions, fit, and style goals.",
       };
     }
 
@@ -573,6 +687,7 @@ export class ClosetStore {
       text: promptText,
       userItems: user.items,
       settings: user.settings,
+      profile: user.profile,
       history: user.history,
       recommendForOccasion: (occasion) => {
         const aesthetic = detectAestheticVibe(promptText);

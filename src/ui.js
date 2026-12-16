@@ -586,6 +586,40 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       cursor: pointer;
     }
     .setting-select:hover { border-color: var(--imessage-blue); }
+    .setting-input {
+      background: var(--select-bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-size: 13px;
+      font-family: inherit;
+      width: 100%;
+    }
+    .setting-input:hover { border-color: var(--imessage-blue); }
+    .setting-input::placeholder { color: var(--muted); opacity: 0.75; }
+    .profile-summary {
+      cursor: pointer;
+      font-size: 15px;
+      font-weight: 600;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .profile-summary::-webkit-details-marker { display: none; }
+    .profile-save-btn {
+      margin-top: 10px;
+      background: var(--imessage-blue);
+      color: var(--btn-text);
+      border: none;
+      border-radius: 9px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .profile-save-btn:hover { opacity: 0.9; }
     .settings-status {
       font-size: 11px;
       color: var(--muted);
@@ -670,6 +704,61 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         </div>
         <div id="settings-status" class="settings-status" aria-live="polite"></div>
       </div>
+
+      <details id="profile-details" class="prompts-card" style="margin-top: 16px;">
+        <summary class="profile-summary">
+          <span>Personal Style &amp; Body Profile</span>
+          <span style="font-size:12px; color:var(--muted); font-weight:500;">Personalize fits</span>
+        </summary>
+        <p style="margin-top:8px;">Tell Fashionista your proportions and goals so outfits are tailored to you. Or text <code>profile</code> in chat.</p>
+        <div class="settings-grid">
+          <label class="setting-field">
+            Gender
+            <input id="profile-gender" class="setting-input" type="text" placeholder="e.g. Male, Female, Non-binary" />
+          </label>
+          <label class="setting-field">
+            Age
+            <input id="profile-age" class="setting-input" type="text" placeholder="e.g. 24" />
+          </label>
+          <label class="setting-field">
+            Height
+            <input id="profile-height" class="setting-input" type="text" placeholder="e.g. 5'10 or 178 cm" />
+          </label>
+          <label class="setting-field">
+            Weight
+            <input id="profile-weight" class="setting-input" type="text" placeholder="e.g. 72 kg or 158 lbs" />
+          </label>
+          <label class="setting-field">
+            Body Type
+            <select id="profile-body-type" class="setting-select">
+              <option value="">Select...</option>
+              <option value="Slim">Slim</option>
+              <option value="Athletic">Athletic</option>
+              <option value="Average">Average</option>
+              <option value="Curvy">Curvy</option>
+              <option value="Broad / Muscular">Broad / Muscular</option>
+              <option value="Plus-size">Plus-size</option>
+              <option value="Petite">Petite</option>
+            </select>
+          </label>
+          <label class="setting-field">
+            Usually Wears (optional)
+            <input id="profile-usual" class="setting-input" type="text" placeholder="e.g. oversized tees, sneakers" />
+          </label>
+        </div>
+        <div class="settings-grid">
+          <label class="setting-field">
+            How You Want to Change Your Style (optional)
+            <input id="profile-goal" class="setting-input" type="text" placeholder="e.g. sharper smart casual, old money" />
+          </label>
+        </div>
+        <label class="setting-field" style="margin-top:10px;">
+          Detailed Body Type (optional)
+          <textarea id="profile-details-text" class="setting-input" rows="2" placeholder="Describe how your body is shaped — e.g. belly is big but hands are skinny, thin with big hips, broad shoulders with slim legs, etc."></textarea>
+        </label>
+        <button class="profile-save-btn" type="button" onclick="saveProfile()">Save Profile</button>
+        <div id="profile-status" class="settings-status" aria-live="polite"></div>
+      </details>
     </div>
 
     <div id="iphone-wrap" class="iphone-wrap">
@@ -707,6 +796,7 @@ Ask naturally for any occasion (like <em>friends birthday</em> or <em>date night
 • <strong>remove &lt;item&gt;</strong> — Delete an item from your closet
 • <strong>vibe: &lt;style&gt;</strong> — Get Pinterest-style outfits (e.g. <em>vibe: old money</em>)
 • <strong>warmer / cooler / dressier / swap</strong> — Tweak the current outfit
+• <strong>profile</strong> — Set your gender, age, height, weight, body &amp; style goals
 • <strong>refresh</strong> (or <strong>↻</strong>) — Clear all messages</div>
           </div>
         </div>
@@ -839,6 +929,56 @@ Ask naturally for any occasion (like <em>friends birthday</em> or <em>date night
 
     loadSavedSettings();
 
+    function getProfileFormValues() {
+      return {
+        gender: document.getElementById("profile-gender")?.value.trim() || "",
+        age: document.getElementById("profile-age")?.value.trim() || "",
+        height: document.getElementById("profile-height")?.value.trim() || "",
+        weight: document.getElementById("profile-weight")?.value.trim() || "",
+        bodyType: document.getElementById("profile-body-type")?.value || "",
+        usualClothing: document.getElementById("profile-usual")?.value.trim() || "",
+        styleGoal: document.getElementById("profile-goal")?.value.trim() || "",
+        detailedBodyType: document.getElementById("profile-details-text")?.value.trim() || "",
+      };
+    }
+
+    function applyProfileToForm(p = {}) {
+      if (document.getElementById("profile-gender")) document.getElementById("profile-gender").value = p.gender || "";
+      if (document.getElementById("profile-age")) document.getElementById("profile-age").value = p.age || "";
+      if (document.getElementById("profile-height")) document.getElementById("profile-height").value = p.height || "";
+      if (document.getElementById("profile-weight")) document.getElementById("profile-weight").value = p.weight || "";
+      if (document.getElementById("profile-body-type")) document.getElementById("profile-body-type").value = p.bodyType || "";
+      if (document.getElementById("profile-usual")) document.getElementById("profile-usual").value = p.usualClothing || "";
+      if (document.getElementById("profile-goal")) document.getElementById("profile-goal").value = p.styleGoal || "";
+      if (document.getElementById("profile-details-text")) document.getElementById("profile-details-text").value = p.detailedBodyType || "";
+    }
+
+    function loadSavedProfile() {
+      try {
+        const saved = JSON.parse(localStorage.getItem("fashionista_profile") || "{}");
+        applyProfileToForm(saved);
+      } catch {}
+    }
+
+    async function saveProfile() {
+      const profile = getProfileFormValues();
+      localStorage.setItem("fashionista_profile", JSON.stringify(profile));
+      const statusEl = document.getElementById("profile-status");
+      if (statusEl) statusEl.textContent = "Saving...";
+      try {
+        await fetch("/api/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId: sessionId, profile })
+        });
+        if (statusEl) statusEl.textContent = "Saved! Your stylist will tailor outfits to your profile.";
+      } catch {
+        if (statusEl) statusEl.textContent = "Saved locally.";
+      }
+    }
+
+    loadSavedProfile();
+
     const initialGuideEl = document.getElementById("welcome-guide-bubble");
     const GUIDE_HTML = initialGuideEl ? initialGuideEl.innerHTML : "Messages cleared! Tell me where you're headed or ask any fashion question.";
 
@@ -861,7 +1001,7 @@ Ask naturally for any occasion (like <em>friends birthday</em> or <em>date night
         const res = await fetch("/api/brain", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chatId: sessionId, text, seedSamples: true, settings: getSelectedSettings() })
+          body: JSON.stringify({ chatId: sessionId, text, seedSamples: true, settings: getSelectedSettings(), profile: getProfileFormValues() })
         });
         const data = await res.json();
         const elapsed = Date.now() - startedAt;
@@ -874,6 +1014,14 @@ Ask naturally for any occasion (like <em>friends birthday</em> or <em>date night
           if (data.settings.humor) document.getElementById("setting-humor").value = data.settings.humor;
           if (data.settings.seriousness) document.getElementById("setting-seriousness").value = data.settings.seriousness;
           localStorage.setItem("fashionista_settings", JSON.stringify(data.settings));
+        }
+        if (data.profile) {
+          applyProfileToForm(data.profile);
+          localStorage.setItem("fashionista_profile", JSON.stringify(data.profile));
+        }
+        if (data.openProfile) {
+          const detailsEl = document.getElementById("profile-details");
+          if (detailsEl) detailsEl.open = true;
         }
         if (data.cleared) {
           const thread = document.getElementById("chat-thread");

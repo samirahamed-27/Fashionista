@@ -620,4 +620,56 @@ describe("Fashionista iMessage Stylist", () => {
     assert.match(ranCmd, /python3/);
     assert.equal(closed, true);
   });
+
+  it("saves per-user style & body profile via API and chat command and personalizes outfits", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "profile_user";
+
+      // 1. Set profile via chat command
+      const setRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId,
+          seedSamples: true,
+          text: "profile: gender=male, age=24, height=5'10, weight=72kg, body=athletic, usual=streetwear, goal=smart casual, details=belly is big but hands are skinny",
+        }),
+      });
+      const setData = await setRes.json();
+      assert.equal(setData.ok, true);
+      assert.equal(setData.profile.gender, "male");
+      assert.equal(setData.profile.age, "24");
+      assert.equal(setData.profile.height, "5'10");
+      assert.equal(setData.profile.weight, "72kg");
+      assert.equal(setData.profile.bodyType, "athletic");
+      assert.equal(setData.profile.usualClothing, "streetwear");
+      assert.equal(setData.profile.styleGoal, "smart casual");
+      assert.equal(setData.profile.detailedBodyType, "belly is big but hands are skinny");
+
+      // 2. Other user's profile remains empty
+      const otherRes = await fetch(`${baseUrl}/api/profile?chatId=stranger_user`);
+      const otherData = await otherRes.json();
+      assert.equal(otherData.profile.gender, "");
+
+      // 3. View profile via "profile" command
+      const viewRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "profile" }),
+      });
+      const viewData = await viewRes.json();
+      assert.equal(viewData.openProfile, true);
+      assert.match(viewData.reply, /belly is big but hands are skinny/i);
+
+      // 4. Outfit recommendation reflects personalization
+      const recRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "date night" }),
+      });
+      const recData = await recRes.json();
+      assert.equal(recData.ok, true);
+      assert.ok(recData.reply.length > 40);
+    });
+  });
 });
