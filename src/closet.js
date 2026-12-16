@@ -1,8 +1,10 @@
 import {
   analyzeClothingImageWithGemini,
   analyzeInspoImageWithGemini,
+  analyzeOutfitBreakdownWithGemini,
   extractProfileWithAI,
   looksLikeProfileInput,
+  reviewOutfitWithGemini,
   runStylistAgent,
 } from "./stylist.js";
 import { AESTHETIC_PLAYBOOK, detectAestheticVibe, recreateAestheticFromCloset } from "./inspo.js";
@@ -260,6 +262,7 @@ export class ClosetStore {
         offset: 0,
         history: [],
         pendingCategoryItem: null,
+        pendingOutfitPhoto: null,
         settings: {
           humor: "medium",
           seriousness: "balanced",
@@ -524,6 +527,43 @@ export class ClosetStore {
     };
   }
 
+  saveBreakdownItems(userId, detectedItems) {
+    const user = this.getOrCreateUser(userId);
+    const saved = [];
+    const unsure = [];
+    for (const piece of detectedItems) {
+      if (!piece.confident || piece.category === "unsure") {
+        unsure.push(piece);
+      } else {
+        const item = this.addItem(userId, piece.label, 1, piece);
+        saved.push(item);
+      }
+    }
+    if (unsure.length > 0 && !user.pendingCategoryItem) {
+      const firstUnsure = unsure[0];
+      user.pendingCategoryItem = {
+        label: firstUnsure.label,
+        color: firstUnsure.color || "neutral",
+        texture: firstUnsure.texture || "",
+        tags: firstUnsure.tags || [],
+      };
+    }
+    const lines = saved.map(
+      (i) => `• ${CATEGORY_LABELS[i.category] || i.category}: ${i.label} [${i.color}, ${i.texture}]`
+    );
+    let reply = saved.length > 0
+      ? `Broke down your outfit and saved ${saved.length} piece(s) to your private closet:\n\n${lines.join("\n")}`
+      : `I checked your outfit photo.`;
+    if (user.pendingCategoryItem) {
+      reply += `\n\nI wasn't sure which category fits "${user.pendingCategoryItem.label}" — reply with top, bottom, legwear, outerwear, onepiece, shoes, bag, or accessory to save it too!`;
+    }
+    return {
+      addedItems: saved,
+      needsCategory: Boolean(user.pendingCategoryItem),
+      reply,
+    };
+  }
+
   /**
    * Handle an incoming message for a specific isolated userId.
    */
@@ -535,6 +575,8 @@ export class ClosetStore {
     settings = null,
     profile = null,
     imageAnalyzer = analyzeClothingImageWithGemini,
+    outfitAnalyzer = analyzeOutfitBreakdownWithGemini,
+    outfitReviewer = reviewOutfitWithGemini,
   }) {
     const user = this.getOrCreateUser(userId);
     if (settings && typeof settings === "object") {
@@ -697,6 +739,47 @@ export class ClosetStore {
 
     const hasExternalAI = Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY);
 
+    // Resolve pending outfit photo choice ("save" pieces vs "review" outfit)
+    if (user.pendingOutfitPhoto && !imageDataUrl && attachments.length === 0) {
+      const isReviewChoice = /^(2|review|rate|critique|roast|fit check|outfit check|feedback)$/i.test(trimmed) ||
+        /\b(review|rate|critique|feedback|fit check)\b/i.test(trimmed);
+      const isSaveChoice = /^(1|save|store|closet|break\s*down|breakdown|pieces)$/i.test(trimmed) ||
+        /\b(save|store|break\s*down|breakdown|pieces|closet)\b/i.test(trimmed);
+
+      if (isReviewChoice) {
+        const pending = user.pendingOutfitPhoto;
+        user.pendingOutfitPhoto = null;
+        const review = await outfitReviewer({
+          imageUrl: pending.imageUrl,
+          imageDataUrl: pending.imageDataUrl,
+          caption: trimmed,
+          userItems: user.items,
+          settings: user.settings,
+          profile: user.profile,
+        });
+        return {
+          reviewedOutfit: true,
+          reply: review || "I couldn't analyze that outfit photo right now—try sending it again with a quick note!",
+        };
+      }
+
+      if (isSaveChoice) {
+        const pending = user.pendingOutfitPhoto;
+        user.pendingOutfitPhoto = null;
+        const breakdown = pending.preAnalyzed || await outfitAnalyzer({
+          imageUrl: pending.imageUrl,
+          imageDataUrl: pending.imageDataUrl,
+          caption: pending.caption || "",
+        });
+        if (breakdown?.items?.length > 0) {
+          return this.saveBreakdownItems(userId, breakdown.items);
+        }
+        return {
+          reply: "I couldn't separate individual pieces from that photo—try uploading closer shots of each piece or typing 'photo: <item>'.",
+        };
+      }
+    }
+
     // Resolve pending category clarification if the AI wasn't sure about the last uploaded item
     if (user.pendingCategoryItem && !imageDataUrl && attachments.length === 0) {
       const catMatch = trimmed.match(/\b(top|bottom|legwear|outerwear|onepiece|one-piece|shoes|shoe|bag|bags|accessory|accessories)\b/i);
@@ -722,10 +805,68 @@ export class ClosetStore {
       }
     }
 
-    // Adding an item via uploaded photo, MMS attachment, or explicit photo:/add: prefix
+    // Adding an item or analyzing an outfit via uploaded photo, MMS attachment, or explicit photo:/add: prefix
     const isInspoIntent = /^(vibe:|inspo:|recreate:)/i.test(trimmed) || ((attachments.length > 0 || imageDataUrl) && /(inspo|recreate|match this|like this)/i.test(trimmed));
     if (!isInspoIntent && (imageDataUrl || attachments.length > 0 || /^(photo:|add:|closet:)/i.test(trimmed))) {
       const firstMediaUrl = attachments.find((a) => a?.url)?.url || "";
+      const wantsReview = (imageDataUrl || firstMediaUrl) &&
+        /\b(review|rate|critique|roast|fit check|outfit check|feedback|how do i look|how does this look)\b/i.test(trimmed);
+      const wantsBreakdownSave = (imageDataUrl || firstMediaUrl) &&
+        /\b(break\s*down|breakdown|save\s*pieces|store\s*pieces|save\s*outfit|add\s*pieces|all\s*pieces|save\s*to\s*closet)\b/i.test(trimmed);
+
+      if (wantsReview) {
+        const review = await outfitReviewer({
+          imageUrl: firstMediaUrl,
+          imageDataUrl,
+          caption: trimmed,
+          userItems: user.items,
+          settings: user.settings,
+          profile: user.profile,
+        });
+        return {
+          reviewedOutfit: true,
+          reply: review || "I couldn't review that outfit photo right now—try sending it again!",
+        };
+      }
+
+      if (wantsBreakdownSave) {
+        const breakdown = await outfitAnalyzer({
+          imageUrl: firstMediaUrl,
+          imageDataUrl,
+          caption: trimmed,
+        });
+        if (breakdown?.items?.length > 0) {
+          return this.saveBreakdownItems(userId, breakdown.items);
+        }
+      }
+
+      // If no explicit mode was stated on a real photo upload, check if it's a full multi-piece outfit
+      if ((imageDataUrl || firstMediaUrl) && !/^(photo:|add:|closet:)/i.test(trimmed) && imageAnalyzer === analyzeClothingImageWithGemini) {
+        const breakdown = await outfitAnalyzer({
+          imageUrl: firstMediaUrl,
+          imageDataUrl,
+          caption: trimmed,
+        });
+        if (breakdown?.items?.length > 1) {
+          user.pendingOutfitPhoto = {
+            imageUrl: firstMediaUrl,
+            imageDataUrl,
+            caption: trimmed,
+            preAnalyzed: breakdown,
+          };
+          return {
+            needsOutfitAction: true,
+            reply: [
+              `Nice fit! I spotted ${breakdown.items.length} pieces in this outfit.`,
+              "",
+              "What would you like me to do with it?",
+              "1. Break it down into individual pieces and save them to your closet (reply \"save\")",
+              "2. Give you a full outfit review & styling feedback (reply \"review\")",
+            ].join("\n"),
+          };
+        }
+      }
+
       const visionTag = (imageDataUrl || firstMediaUrl)
         ? await imageAnalyzer({ imageUrl: firstMediaUrl, imageDataUrl, caption: trimmed })
         : null;

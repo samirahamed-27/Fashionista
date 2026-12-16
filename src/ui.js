@@ -803,8 +803,8 @@ Ask naturally for any occasion (like <em>friends birthday</em> or <em>date night
 
 <strong>Commands:</strong>
 
-• <strong>Tap +</strong> (or type <strong>photo: &lt;item&gt;</strong>)
-  Upload a real clothing photo — Gemini AI analyzes &amp; saves it to the right category (or asks you if unsure).
+• <strong>Tap +</strong> (or type <strong>review</strong> / <strong>save</strong> + photo)
+  Upload a clothing or full-outfit photo — break it down into closet pieces or get an outfit review.
 
 • <strong>closet</strong>
   View your saved clothes grouped by category.

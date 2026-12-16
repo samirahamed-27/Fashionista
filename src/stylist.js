@@ -302,6 +302,22 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
   return null;
 }
 
+async function resolveImageInlineData({ imageUrl = "", imageDataUrl = "", fetchImpl = fetch }) {
+  if (imageDataUrl && String(imageDataUrl).startsWith("data:image/")) {
+    const m = String(imageDataUrl).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!m) return null;
+    return { mimeType: m[1], data: m[2] };
+  }
+  if (imageUrl && String(imageUrl).startsWith("https://")) {
+    const imgRes = await fetchImpl(imageUrl, { signal: AbortSignal.timeout(4000) });
+    if (!imgRes.ok) return null;
+    const mimeType = (imgRes.headers.get("content-type") || "image/jpeg").split(";")[0];
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    return { mimeType, data: buf.toString("base64") };
+  }
+  return null;
+}
+
 export async function analyzeClothingImageWithGemini({
   imageUrl = "",
   imageDataUrl = "",
@@ -311,24 +327,9 @@ export async function analyzeClothingImageWithGemini({
 }) {
   if (!apiKey) return null;
 
-  let mimeType = "image/jpeg";
-  let base64Data = "";
-
   try {
-    if (imageDataUrl && String(imageDataUrl).startsWith("data:image/")) {
-      const m = String(imageDataUrl).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-      if (!m) return null;
-      mimeType = m[1];
-      base64Data = m[2];
-    } else if (imageUrl && String(imageUrl).startsWith("https://")) {
-      const imgRes = await fetchImpl(imageUrl, { signal: AbortSignal.timeout(4000) });
-      if (!imgRes.ok) return null;
-      mimeType = (imgRes.headers.get("content-type") || "image/jpeg").split(";")[0];
-      const buf = Buffer.from(await imgRes.arrayBuffer());
-      base64Data = buf.toString("base64");
-    } else {
-      return null;
-    }
+    const inlineData = await resolveImageInlineData({ imageUrl, imageDataUrl, fetchImpl });
+    if (!inlineData) return null;
 
     const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -348,15 +349,7 @@ export async function analyzeClothingImageWithGemini({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { text: prompt },
-              { inlineData: { mimeType, data: base64Data } },
-            ],
-          },
-        ],
+        contents: [{ role: "user", parts: [{ text: prompt }, { inlineData }] }],
         generationConfig: {
           responseMimeType: "application/json",
           maxOutputTokens: 220,
@@ -389,6 +382,148 @@ export async function analyzeClothingImageWithGemini({
       tags: Array.isArray(parsed.tags) ? parsed.tags : [],
       confident: parsed.confident !== false && cat !== "unsure",
     };
+  } catch {
+    return null;
+  }
+}
+
+export async function analyzeOutfitBreakdownWithGemini({
+  imageUrl = "",
+  imageDataUrl = "",
+  caption = "",
+  apiKey = process.env.GEMINI_API_KEY || "",
+  fetchImpl = fetch,
+}) {
+  if (!apiKey) return null;
+
+  try {
+    const inlineData = await resolveImageInlineData({ imageUrl, imageDataUrl, fetchImpl });
+    if (!inlineData) return null;
+
+    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const prompt = [
+      `Break down ALL visible clothing items, footwear, legwear, bags, and accessories in this photo. Caption: "${caption}".`,
+      `Return ONLY valid JSON: {"items": [{"label": "descriptive item name", "category": "top|bottom|legwear|outerwear|onepiece|shoes|bag|accessory|unsure", "color": "primary color", "texture": "denim|linen|wool|knit|leather|suede|silk|sheer|corduroy|fleece|nylon|cotton|structured", "tags": ["formal|smart|casual|athletic|winter|warm|summer"], "confident": true}]}`,
+      `Rules:`,
+      `- Include every distinct visible garment (e.g., layered tops, skirt + pants, stockings under skirt/shorts, jacket, shoes, bag).`,
+      `- Use "legwear" for stockings, tights, fishnets, socks, leg warmers, or leggings.`,
+      `- If any piece is ambiguous, set its category to "unsure" and confident to false.`,
+    ].join("\n");
+
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }, { inlineData }] }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          maxOutputTokens: 520,
+          temperature: 0.1,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      }),
+      signal: AbortSignal.timeout(9000),
+    });
+
+    if (!res.ok) return null;
+    const data = await res.json();
+    const text = (data?.candidates?.[0]?.content?.parts || [])
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("")
+      .trim();
+    if (!text) return null;
+    const parsed = JSON.parse(text);
+    const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+    const validCategories = [...VALID_CATEGORIES, "unsure"];
+    const items = rawItems
+      .filter((i) => i?.label)
+      .map((i) => {
+        const cat = validCategories.includes(String(i.category || "").toLowerCase())
+          ? String(i.category).toLowerCase()
+          : "unsure";
+        return {
+          label: String(i.label).trim(),
+          category: cat,
+          color: i.color || "neutral",
+          texture: i.texture ? String(i.texture).trim().toLowerCase() : "",
+          tags: Array.isArray(i.tags) ? i.tags : [],
+          confident: i.confident !== false && cat !== "unsure",
+        };
+      });
+    return items.length > 0 ? { items } : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function reviewOutfitWithGemini({
+  imageUrl = "",
+  imageDataUrl = "",
+  caption = "",
+  userItems = [],
+  settings = {},
+  profile = {},
+  apiKey = process.env.GEMINI_API_KEY || "",
+  fetchImpl = fetch,
+}) {
+  if (!apiKey) return null;
+
+  try {
+    const inlineData = await resolveImageInlineData({ imageUrl, imageDataUrl, fetchImpl });
+    if (!inlineData) return null;
+
+    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const personalityLine = PERSONALITY_PROMPTS[settings.personality] || PERSONALITY_PROMPTS.bestie;
+    const humorLine = HUMOR_PROMPTS[settings.humor] || HUMOR_PROMPTS.medium;
+    const seriousnessLine = SERIOUSNESS_PROMPTS[settings.seriousness] || SERIOUSNESS_PROMPTS.balanced;
+    const theoryBlock = buildFashionTheoryPrompt(profile);
+    const closetList =
+      userItems.length > 0
+        ? userItems.map((i) => `- ${i.label} (${i.category}, ${i.color}, ${i.texture || "cotton"})`).join("\n")
+        : "(Closet is empty)";
+
+    const prompt = [
+      personalityLine,
+      humorLine,
+      seriousnessLine,
+      `Give a real, honest, Gen-Z friendly outfit review of the look in this photo. User note: "${caption}".`,
+      `Evaluate using:`,
+      theoryBlock,
+      `Structure your review cleanly in under 160 words:`,
+      `1. **Fit Rating & Vibe** (e.g. 8.5/10 + the aesthetic vibe)`,
+      `2. **What's Working** (color 60-30-10, proportions, texture contrast, layering)`,
+      `3. **1-2 Upgrades** (specific tweaks or swaps—if their closet has a great piece to swap or layer in, suggest it!)`,
+      ``,
+      `User's Private Closet:\n${closetList}`,
+    ].join("\n");
+
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }, { inlineData }] }],
+        generationConfig: {
+          maxOutputTokens: 450,
+          temperature: 0.7,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      }),
+      signal: AbortSignal.timeout(9000),
+    });
+
+    if (!res.ok) return null;
+    const data = await res.json();
+    const reply = (data?.candidates?.[0]?.content?.parts || [])
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("")
+      .trim();
+    return reply || null;
   } catch {
     return null;
   }

@@ -864,4 +864,63 @@ describe("Fashionista iMessage Stylist", () => {
       }
     });
   });
+
+  it("breaks down outfit photos into closet pieces or reviews the outfit based on user choice", async () => {
+    const mockOutfitAnalyzer = async () => ({
+      items: [
+        { label: "Black baby tee", category: "top", color: "black", texture: "cotton", tags: ["casual"], confident: true },
+        { label: "Pleated plaid mini skirt", category: "bottom", color: "red", texture: "wool", tags: ["smart"], confident: true },
+        { label: "Black sheer stockings", category: "legwear", color: "black", texture: "sheer", tags: ["smart"], confident: true },
+      ],
+    });
+    const mockOutfitReviewer = async () =>
+      "**Fit Rating & Vibe:** 9/10 Indie Sleaze\n**What's Working:** Great texture contrast between wool skirt and sheer stockings.\n**Upgrades:** Add a silver belt.";
+
+    await withServer(
+      { outfitAnalyzer: mockOutfitAnalyzer, outfitReviewer: mockOutfitReviewer },
+      async (baseUrl) => {
+        const fakeDataUrl = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/";
+
+        // 1. Explicit "review this fit" caption -> immediate outfit review
+        const revRes = await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId: "outfit_review_user", text: "review this fit", imageDataUrl: fakeDataUrl }),
+        });
+        const revData = await revRes.json();
+        assert.equal(revData.ok, true);
+        assert.match(revData.reply, /9\/10 Indie Sleaze/i);
+
+        // 2. Explicit "break down and save to closet" caption -> saves all 3 pieces
+        const saveRes = await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId: "outfit_save_user", text: "break down and save to closet", imageDataUrl: fakeDataUrl }),
+        });
+        const saveData = await saveRes.json();
+        assert.equal(saveData.ok, true);
+        assert.match(saveData.reply, /saved 3 piece\(s\)/i);
+        assert.match(saveData.reply, /Black baby tee/i);
+        assert.match(saveData.reply, /Black sheer stockings/i);
+
+        // 3. No caption on multi-piece outfit -> asks user "save" vs "review", then executes choice
+        const askRes = await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId: "outfit_ask_user", text: "", imageDataUrl: fakeDataUrl }),
+        });
+        const askData = await askRes.json();
+        assert.match(askData.reply, /reply "save"/i);
+        assert.match(askData.reply, /reply "review"/i);
+
+        const followRes = await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId: "outfit_ask_user", text: "save" }),
+        });
+        const followData = await followRes.json();
+        assert.match(followData.reply, /saved 3 piece\(s\)/i);
+      }
+    );
+  });
 });

@@ -156,6 +156,8 @@ export function createApp(config = {}) {
         settings: body.settings || null,
         profile: body.profile || null,
         imageAnalyzer: config.imageAnalyzer,
+        outfitAnalyzer: config.outfitAnalyzer,
+        outfitReviewer: config.outfitReviewer,
       });
 
       turns.record({ userId, role: "user", text: text || (imageDataUrl ? "[uploaded clothing photo]" : ""), channel: "web", simulated: true });
