@@ -198,10 +198,19 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
       ? `\n\nUser Personal Profile (tailor fits, proportions, silhouettes, and styling direction to this person):\n${profileLines.map((l) => `- ${l}`).join("\n")}`
       : "";
 
-  const inspoBlock =
-    webInspo?.ok && webInspo.snippets?.length > 0
-      ? `\nLive web inspiration (fetched in isolated Luxor sandbox):\n${webInspo.snippets.map((s) => `- ${s}`).join("\n")}`
-      : "";
+  const inspoParts = [];
+  if (webInspo?.ok) {
+    if (webInspo.pinterest?.length > 0) {
+      inspoParts.push(`Live Pinterest outfit inspo (via Luxor sandbox):\n${webInspo.pinterest.map((s) => `- ${s}`).join("\n")}`);
+    }
+    if (webInspo.instagram?.length > 0) {
+      inspoParts.push(`Live Instagram Reels & Posts fashion hashtag trends (via Luxor sandbox):\n${webInspo.instagram.map((s) => `- ${s}`).join("\n")}`);
+    }
+    if (inspoParts.length === 0 && webInspo.snippets?.length > 0) {
+      inspoParts.push(`Live web inspiration (via Luxor sandbox):\n${webInspo.snippets.map((s) => `- ${s}`).join("\n")}`);
+    }
+  }
+  const inspoBlock = inspoParts.length > 0 ? `\n\n${inspoParts.join("\n\n")}` : "";
 
   const systemPrompt = [
     personalityLine,
@@ -209,11 +218,13 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
     seriousnessLine,
     "Understand the user's occasion, mood, weather, or style inspiration naturally—never require special commands or rigid phrasing.",
     "When recommending an outfit, ONLY use items listed in their Private Closet below (never invent clothes they do not own). If their closet is missing something essential for that occasion, tell them honestly what is missing.",
+    "Style with Gen-Z taste and effortless cool—focus on silhouette contrast (baggy-on-fitted, cropped-over-long, micro-over-maxi), texture play, and intentional layering that actually makes the user excited to wear the fit.",
+    "When their closet has compatible pieces, feel free to layer creatively: e.g. layering two tops together (fitted tee/turtleneck under an unbuttoned shirt), layering two skirts or a skirt over wide-leg pants, and pairing legwear (such as black full-length stockings or tights) as an extra bottom layer under skirts, shorts, or dresses.",
+    "Draw from current Pinterest outfit boards and Instagram Reels/Posts fashion trends & hashtags (#OOTD, #GRWM, #GenZFashion, #StreetStyle, #LayeringFits). When live Pinterest/Instagram snippets are provided below, weave those exact trend cues into your fit.",
     "Choose the single best outfit (or 2 distinct options if helpful) and explain naturally why those pieces work together. Do not repeat a robotic template.",
     "If the User Personal Profile is provided, personalize your fit, proportion, layering, and styling advice specifically for their body type, height, weight, detailed proportions, age, and style goal.",
-    "Always list the chosen pieces clearly by category (Top, Bottom, Outerwear if used, Shoes) so it is easy to scan, and never put shirts or sweaters under Outerwear.",
-    "You are trained on timeless Pinterest-style aesthetics (Old Money, Korean Minimal, Streetwear, Coastal Linen, Monochrome, Smart Casual)—apply that styling taste naturally whenever relevant.",
-    "Keep replies punchy and iMessage-length (under 140 words) so they are quick to read.",
+    "Always list the chosen pieces clearly by category (Top, Bottom, Legwear (Bottom Layer) if used, Outerwear if used, Shoes, Accessory if used) so it is easy to scan. Never put shirts/sweaters under Outerwear, and never put stockings/tights under Top.",
+    "Keep replies punchy, scannable, and iMessage-length (under 150 words) so they are quick and fun to read.",
     "",
     "User's Private Closet:",
     closetList + profileBlock + inspoBlock,

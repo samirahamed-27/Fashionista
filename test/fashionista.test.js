@@ -708,4 +708,75 @@ describe("Fashionista iMessage Stylist", () => {
       assert.match(shortData.profile.bodyType, /skinny fat/i);
     });
   });
+
+  it("classifies stockings as legwear (not top), supports expanded categories, and fetches Pinterest + IG inspo", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "legwear_user";
+
+      const res1 = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "photo: black full length stockings" }),
+      });
+      const d1 = await res1.json();
+      assert.match(d1.reply, /\(legwear,/i);
+      assert.doesNotMatch(d1.reply, /\(top,/i);
+
+      for (const item of [
+        "photo: black baby tee",
+        "photo: pleated mini skirt",
+        "photo: leather bomber jacket",
+        "photo: black mary janes",
+      ]) {
+        await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId, text: item }),
+        });
+      }
+
+      const closetRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "closet" }),
+      });
+      const closetData = await closetRes.json();
+      assert.match(closetData.reply, /Legwear \(Bottom Layer\):/i);
+      assert.match(closetData.reply, /black full length stockings/i);
+
+      const recRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "date night" }),
+      });
+      const recData = await recRes.json();
+      assert.match(recData.reply, /black full length stockings/i);
+    });
+
+    const luxorRes = await fetchWebOutfitInspoWithLuxor({
+      query: "instagram reels #ootd",
+      apiKey: "lx_test_key",
+      sandboxFactory: () => ({
+        async create() {
+          return {
+            id: "sb_ig_pin",
+            async run() {
+              return {
+                exitCode: 0,
+                stdout: JSON.stringify({
+                  pinterest: ["Pinterest layered skirt over baggy jeans inspo"],
+                  instagram: ["IG Reel #OOTD #GenZFashion sheer stockings + mini skirt"],
+                }),
+              };
+            },
+            async close() {},
+          };
+        },
+      }),
+    });
+    assert.equal(luxorRes.ok, true);
+    assert.equal(luxorRes.pinterest.length, 1);
+    assert.equal(luxorRes.instagram.length, 1);
+    assert.equal(luxorRes.snippets.length, 2);
+  });
 });

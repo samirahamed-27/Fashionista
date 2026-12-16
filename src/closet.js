@@ -13,11 +13,28 @@ import { AESTHETIC_PLAYBOOK, detectAestheticVibe, recreateAestheticFromCloset } 
  */
 
 const CATEGORY_KEYWORDS = {
-  top: ["shirt", "tee", "t-shirt", "blouse", "sweater", "hoodie", "polo", "top", "kurta", "turtleneck"],
-  outerwear: ["jacket", "blazer", "coat", "cardigan", "overshirt", "trench"],
-  bottom: ["jeans", "chinos", "trousers", "pants", "skirt", "shorts", "slacks"],
-  onepiece: ["dress", "jumpsuit", "suit", "saree"],
-  shoes: ["sneakers", "loafers", "boots", "heels", "sandals", "shoes", "oxfords"],
+  legwear: [
+    "stocking", "stockings", "tights", "pantyhose", "fishnet", "fishnets",
+    "leg warmer", "leg warmers", "knee-high", "thigh-high", "socks", "hosiery",
+  ],
+  outerwear: [
+    "jacket", "blazer", "coat", "cardigan", "overshirt", "shacket", "trench",
+    "puffer", "bomber", "varsity", "flannel", "windbreaker", "parka",
+  ],
+  bottom: [
+    "jeans", "chinos", "trousers", "pants", "skirt", "skort", "shorts",
+    "slacks", "jorts", "cargo", "leggings", "culottes", "palazzo", "sweatpants", "track pants",
+  ],
+  onepiece: ["dress", "jumpsuit", "romper", "suit", "saree", "co-ord"],
+  shoes: [
+    "sneakers", "loafers", "boots", "heels", "sandals", "shoes", "oxfords",
+    "mary janes", "ballet flats", "mules", "clogs", "slides",
+  ],
+  top: [
+    "shirt", "tee", "t-shirt", "baby tee", "crop top", "tank", "camisole", "cami",
+    "corset", "bodysuit", "blouse", "sweater", "hoodie", "sweatshirt", "polo",
+    "top", "kurta", "turtleneck", "mesh top", "tube top", "halter", "vest",
+  ],
 };
 
 const OCCASION_RULES = {
@@ -75,13 +92,14 @@ function inferColor(description) {
 
 function inferCategory(description) {
   const lower = description.toLowerCase();
-  // Check outerwear before top so "overshirt" or "shirt jacket" isn't misclassified
+  // Check legwear and outerwear before top so stockings/tights or overshirts aren't misclassified
+  if (CATEGORY_KEYWORDS.legwear.some((w) => lower.includes(w))) return "legwear";
   if (CATEGORY_KEYWORDS.outerwear.some((w) => lower.includes(w))) return "outerwear";
   for (const [category, words] of Object.entries(CATEGORY_KEYWORDS)) {
-    if (category === "outerwear") continue;
+    if (category === "outerwear" || category === "legwear") continue;
     if (words.some((w) => lower.includes(w))) return category;
   }
-  if (/(watch|belt|bag|tote|scarf|hat|cap|sunglasses|tie|necklace|earrings)/.test(lower)) {
+  if (/(watch|belt|bag|tote|crossbody|clutch|scarf|hat|cap|beanie|sunglasses|shades|tie|necklace|choker|earrings|rings|ribbon|bow|gloves)/.test(lower)) {
     return "accessory";
   }
   return "top";
@@ -124,6 +142,7 @@ function formatItemList(items) {
 const CATEGORY_LABELS = {
   top: "Top",
   bottom: "Bottom",
+  legwear: "Legwear (Bottom Layer)",
   outerwear: "Outerwear",
   onepiece: "One-piece",
   shoes: "Shoes",
@@ -369,6 +388,9 @@ export class ClosetStore {
       const onePiece = pickByCategory("onepiece", matchingItems, warmer, dressier);
       const top = pickByCategory("top", matchingItems, warmer, dressier) || pickByCategory("top", user.items, warmer, dressier);
       const bottom = pickByCategory("bottom", matchingItems, false, dressier) || pickByCategory("bottom", user.items, false, dressier);
+      const legwear = (onePiece || /(skirt|shorts|skort|dress)/i.test(bottom?.label || "") || warmer)
+        ? pickByCategory("legwear", user.items, warmer, dressier)
+        : null;
       const shoes = pickByCategory("shoes", matchingItems, false, dressier) || pickByCategory("shoes", user.items, false, dressier);
       const outerwear = (!includeOuterwear || cooler)
         ? null
@@ -377,8 +399,8 @@ export class ClosetStore {
           : pickByCategory("outerwear", matchingItems, false, dressier);
 
       return onePiece
-        ? [onePiece, outerwear, shoes].filter(Boolean)
-        : [top, bottom, outerwear, shoes].filter(Boolean);
+        ? [onePiece, legwear, outerwear, shoes].filter(Boolean)
+        : [top, bottom, legwear, outerwear, shoes].filter(Boolean);
     };
 
     const comboKey = (items) => items.map((i) => i.id).join("|");
