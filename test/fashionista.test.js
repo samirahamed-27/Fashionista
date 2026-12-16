@@ -839,19 +839,20 @@ describe("Fashionista iMessage Stylist", () => {
     assert.match(theoryPrompt, /60-30-10/i);
     assert.match(theoryPrompt, /RULE OF THIRDS/i);
     assert.match(theoryPrompt, /SANDWICH METHOD/i);
+    assert.match(theoryPrompt, /TEXTURE THEORY/i);
 
     await withServer({}, async (baseUrl) => {
       const chatId = "taxonomy_user";
       const expected = [
-        ["photo: black crossbody bag", "bag"],
-        ["photo: sheer fishnets", "legwear"],
-        ["photo: oversized corduroy shacket", "outerwear"],
-        ["photo: vintage jorts", "bottom"],
-        ["photo: pearl claw clip", "accessory"],
-        ["photo: silver ballet flats", "shoes"],
-        ["photo: lace corset", "top"],
+        ["photo: black crossbody bag", "bag", "leather"],
+        ["photo: sheer fishnets", "legwear", "sheer"],
+        ["photo: oversized corduroy shacket", "outerwear", "corduroy"],
+        ["photo: vintage denim jorts", "bottom", "denim"],
+        ["photo: pearl claw clip", "accessory", "smooth"],
+        ["photo: silver leather ballet flats", "shoes", "leather"],
+        ["photo: silk lace corset", "top", "silk"],
       ];
-      for (const [text, cat] of expected) {
+      for (const [text, cat, tex] of expected) {
         const res = await fetch(`${baseUrl}/api/brain`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -859,6 +860,7 @@ describe("Fashionista iMessage Stylist", () => {
         });
         const data = await res.json();
         assert.match(data.reply, new RegExp(`\\(${cat},`, "i"));
+        assert.match(data.reply, new RegExp(`, ${tex},`, "i"));
       }
     });
   });

@@ -117,6 +117,33 @@ function inferColor(description) {
   return "neutral";
 }
 
+const TEXTURE_KEYWORDS = [
+  ["denim", /\b(denim|jeans|jorts|chambray)\b/i],
+  ["linen", /\b(linen|gauze)\b/i],
+  ["wool", /\b(wool|cashmere|tweed|flannel|boucle|merino)\b/i],
+  ["knit", /\b(knit|ribbed|crochet|cable|sweater|cardigan|mesh)\b/i],
+  ["leather", /\b(leather|faux leather|pleather|patent)\b/i],
+  ["suede", /\b(suede|nubuck)\b/i],
+  ["silk", /\b(silk|satin|velvet|velour|chiffon|lace|tulle)\b/i],
+  ["sheer", /\b(sheer|stockings?|tights|fishnets?|pantyhose|mesh)\b/i],
+  ["corduroy", /\b(corduroy|velveteen)\b/i],
+  ["fleece", /\b(fleece|sherpa|hoodie|sweatshirt|sweatpants)\b/i],
+  ["nylon", /\b(nylon|puffer|windbreaker|parachute|track)\b/i],
+  ["cotton", /\b(cotton|poplin|oxford|tee|t-shirt|chino|chinos|canvas|twill)\b/i],
+];
+
+function inferTexture(description, category = "top") {
+  const lower = description.toLowerCase();
+  for (const [texture, regex] of TEXTURE_KEYWORDS) {
+    if (regex.test(lower)) return texture;
+  }
+  if (category === "outerwear") return "structured";
+  if (category === "legwear") return "sheer";
+  if (category === "shoes" || category === "bag") return "leather";
+  if (category === "accessory") return "smooth";
+  return "cotton";
+}
+
 function inferCategory(description) {
   const lower = description.toLowerCase();
   // Priority order prevents compound words (e.g. "overshirt", "sweater vest", "belt bag", "stockings") from misclassifying
@@ -322,12 +349,14 @@ export class ClosetStore {
     const label = overrides.label || cleanDesc || `Clothing photo #${user.items.length + 1}`;
     const category = overrides.category || inferCategory(label);
     const color = overrides.color || inferColor(label);
+    const texture = overrides.texture || inferTexture(label, category);
     const tags = overrides.tags?.length ? overrides.tags : inferTags(label, category);
     const item = {
       id: `item_${user.items.length + 1}`,
       label,
       category,
       color,
+      texture,
       tags,
       hasPhoto: attachmentCount > 0 || /^photo:/i.test(rawDescription),
     };
@@ -370,6 +399,7 @@ export class ClosetStore {
     const buildCombo = (offset, { includeOuterwear = true } = {}) => {
       const usedIds = new Set();
       const pickedColors = [];
+      const pickedTextures = [];
 
       const scoreCandidate = (item, preferWarm, preferDressy) => {
         let score = 0;
@@ -383,6 +413,11 @@ export class ClosetStore {
         } else if (!pickedColors.some((c) => !NEUTRAL_COLORS.has(c) && c !== color)) {
           score += 1;
         }
+        // Texture contrast: reward contrasting textures over flat identical textures
+        const texture = item.texture || "cotton";
+        if (pickedTextures.length === 0 || !pickedTextures.includes(texture)) {
+          score += 2;
+        }
         return score;
       };
 
@@ -394,6 +429,7 @@ export class ClosetStore {
         const chosen = candidates[offset % candidates.length];
         usedIds.add(chosen.id);
         if (chosen.color) pickedColors.push(chosen.color);
+        if (chosen.texture) pickedTextures.push(chosen.texture);
         return chosen;
       };
 
@@ -642,7 +678,7 @@ export class ClosetStore {
       for (const item of user.items) {
         const label = CATEGORY_LABELS[item.category] || "Other";
         if (!grouped[label]) grouped[label] = [];
-        grouped[label].push(`${item.label} [${item.color || "neutral"}]`);
+        grouped[label].push(`${item.label} [${item.color || "neutral"}, ${item.texture || "cotton"}]`);
       }
       const sections = Object.entries(grouped)
         .map(([cat, names]) => `${cat}:\n${names.map((n) => `- ${n}`).join("\n")}`)
@@ -676,11 +712,12 @@ export class ClosetStore {
           label: pending.label,
           category: chosenCat,
           color: pending.color,
+          texture: pending.texture,
           tags: pending.tags,
         });
         return {
           addedItem: item,
-          reply: `Got it! Saved "${item.label}" under ${CATEGORY_LABELS[item.category] || item.category} (${item.color}). You now have ${user.items.length} item(s).`,
+          reply: `Got it! Saved "${item.label}" under ${CATEGORY_LABELS[item.category] || item.category} (${item.color}, ${item.texture}). You now have ${user.items.length} item(s).`,
         };
       }
     }
@@ -697,6 +734,7 @@ export class ClosetStore {
         user.pendingCategoryItem = {
           label: visionTag.label,
           color: visionTag.color || "neutral",
+          texture: visionTag.texture || "",
           tags: visionTag.tags || [],
         };
         return {
@@ -726,7 +764,7 @@ export class ClosetStore {
       );
       return {
         addedItem: item,
-        reply: `Saved "${item.label}" (${item.category}, ${item.color}, ${item.tags.join("/")}) to your private closet. You now have ${user.items.length} item(s). Tell me where you're headed anytime!`,
+        reply: `Saved "${item.label}" (${item.category}, ${item.color}, ${item.texture}, ${item.tags.join("/")}) to your private closet. You now have ${user.items.length} item(s). Tell me where you're headed anytime!`,
       };
     }
 

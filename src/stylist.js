@@ -176,7 +176,7 @@ const SERIOUSNESS_PROMPTS = {
 async function callExternalLLM({ text, userItems, apiKey, provider, settings = {}, profile = {}, history = [], webInspo = null }) {
   const closetList =
     userItems.length > 0
-      ? userItems.map((i) => `- ${i.label} (${i.category}, color: ${i.color || "neutral"}, tags: ${(i.tags || []).join("/")})`).join("\n")
+      ? userItems.map((i) => `- ${i.label} (${i.category}, color: ${i.color || "neutral"}, texture: ${i.texture || "cotton"}, tags: ${(i.tags || []).join("/")})`).join("\n")
       : "(Closet is currently empty)";
 
   const personalityLine = PERSONALITY_PROMPTS[settings.personality] || PERSONALITY_PROMPTS.bestie;
@@ -336,7 +336,7 @@ export async function analyzeClothingImageWithGemini({
     const prompt = [
       `Analyze this clothing or fashion item photo. User caption: "${caption}".`,
       `Return ONLY valid JSON with keys:`,
-      `{"label": "short descriptive name like Black full-length stockings or Oversized denim jacket", "category": "top|bottom|legwear|outerwear|onepiece|shoes|bag|accessory|unsure", "color": "primary color", "tags": ["formal|smart|casual|athletic|winter|warm|summer"], "confident": true}`,
+      `{"label": "short descriptive name like Black full-length stockings or Oversized denim jacket", "category": "top|bottom|legwear|outerwear|onepiece|shoes|bag|accessory|unsure", "color": "primary color", "texture": "denim|linen|wool|knit|leather|suede|silk|sheer|corduroy|fleece|nylon|cotton|structured", "tags": ["formal|smart|casual|athletic|winter|warm|summer"], "confident": true}`,
       `Rules:`,
       `- Use "legwear" for stockings, tights, fishnets, socks, leg warmers, or leggings.`,
       `- Use "bag" for totes, crossbodies, backpacks, clutches, purses, or shoulder bags.`,
@@ -385,6 +385,7 @@ export async function analyzeClothingImageWithGemini({
       label: String(parsed.label).trim(),
       category: cat,
       color: parsed.color || "neutral",
+      texture: parsed.texture ? String(parsed.texture).trim().toLowerCase() : "",
       tags: Array.isArray(parsed.tags) ? parsed.tags : [],
       confident: parsed.confident !== false && cat !== "unsure",
     };

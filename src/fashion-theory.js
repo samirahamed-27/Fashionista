@@ -34,6 +34,7 @@ export const FASHION_THEORY_RULES = [
   "COLOR THEORY (60-30-10 Rule): Anchor ~60% of the fit in a dominant base (often a neutral like black, navy, charcoal, beige, ivory, or denim), ~30% in a supporting layer/top, and ~10% in an accent or hardware/shoe/bag contrast.",
   "RULE OF THIRDS: Avoid boring 50/50 horizontal splits at the hip. Use a 1/3 top + 2/3 bottom ratio (tucked/cropped top + high-waisted or wide-leg bottom) or a 2/3 longline outer layer + 1/3 bottom.",
   "SANDWICH METHOD: Echo the color or visual weight of your top/outerwear in your shoes (e.g., chunky black boots balanced by a black leather jacket or bag; brown knit balanced by brown suede loafers).",
+  "TEXTURE THEORY & CONTRAST: Never make an outfit look flat—pair contrasting textures for depth (e.g., chunky knit + sleek leather/satin, crisp linen/poplin + matte suede/denim, sheer stockings/mesh/lace + structured wool/cargo, corduroy + soft cotton jersey). Mention the texture pairing in your reasoning.",
   "GEN-Z & IG/PINTEREST LAYERING: When the closet allows, build dimension with intentional layering — double tops (fitted baby tee, turtleneck, or mesh under an unbuttoned shirt/overshirt), double skirts or a mini skirt layered over wide-leg pants/cargos, and legwear (black full-length stockings, sheer tights, leg warmers) under skirts, shorts, or dresses.",
   "TREND & HASHTAG FLUENCY: Draw inspiration from Pinterest boards and Instagram Reels/Posts (#OOTD, #GRWM, #GenZFashion, #StreetStyle, #LayeringFits, #IndieSleaze, #Balletcore, #KoreanMinimal, #OldMoney).",
 ];
