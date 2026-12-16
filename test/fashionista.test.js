@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { createApp } from "../src/server.js";
+import { fetchWebOutfitInspoWithLuxor, isWebInspoQuery } from "../src/luxor.js";
 
 const TEST_SECRET = "whsec_" + Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
 
@@ -583,5 +584,40 @@ describe("Fashionista iMessage Stylist", () => {
       assert.match(helpData.reply, /vibe:/i);
       assert.match(helpData.reply, /inspo:/i);
     });
+  });
+
+  it("runs web outfit inspo queries inside Luxor sandbox and tears down cleanly", async () => {
+    assert.equal(isWebInspoQuery("vibe: old money"), true);
+    assert.equal(isWebInspoQuery("date night"), false);
+
+    let closed = false;
+    let ranCmd = "";
+    const result = await fetchWebOutfitInspoWithLuxor({
+      query: "vibe: old money",
+      apiKey: "lx_test_key",
+      sandboxFactory: () => ({
+        async create() {
+          return {
+            id: "sb_mock_1",
+            async run(cmd) {
+              ranCmd = cmd.join(" ");
+              return {
+                exitCode: 0,
+                stdout: JSON.stringify(["Pair a navy blazer with crisp linen and suede loafers."]),
+              };
+            },
+            async close() {
+              closed = true;
+            },
+          };
+        },
+      }),
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.sandboxId, "sb_mock_1");
+    assert.equal(result.snippets.length, 1);
+    assert.match(ranCmd, /python3/);
+    assert.equal(closed, true);
   });
 });

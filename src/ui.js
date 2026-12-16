@@ -459,10 +459,10 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       height: 6px;
       border-radius: 50%;
       background: #8e8e93;
-      animation: typingPulse 1.2s infinite cubic-bezier(0.22, 1, 0.36, 1);
+      animation: typingPulse 0.9s infinite cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .typing-dots span:nth-child(2) { animation-delay: 0.2s; }
-    .typing-dots span:nth-child(3) { animation-delay: 0.4s; }
+    .typing-dots span:nth-child(2) { animation-delay: 0.15s; }
+    .typing-dots span:nth-child(3) { animation-delay: 0.3s; }
     @keyframes typingPulse {
       0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
       30% { transform: translateY(-3px); opacity: 1; }
@@ -698,7 +698,16 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         <div id="chat-thread" class="chat-thread" aria-live="polite">
           <div class="chat-date">iMessage · Today</div>
           <div class="msg-row assistant">
-            <div class="bubble">Hey! Tell me where you're headed (like "friends birthday" or "date night"), ask any fashion question, or tap + to add a piece to your closet.</div>
+            <div class="bubble" id="welcome-guide-bubble"><strong>How to use Fashionista</strong>
+Ask naturally for any occasion (like <em>friends birthday</em> or <em>date night</em>) or any fashion question.
+
+<strong>Commands:</strong>
+• <strong>photo: &lt;item&gt;</strong> (or tap <strong>+</strong>) — Save clothes to your private closet
+• <strong>closet</strong> — View your saved clothes by category
+• <strong>remove &lt;item&gt;</strong> — Delete an item from your closet
+• <strong>vibe: &lt;style&gt;</strong> — Get Pinterest-style outfits (e.g. <em>vibe: old money</em>)
+• <strong>warmer / cooler / dressier / swap</strong> — Tweak the current outfit
+• <strong>refresh</strong> (or <strong>↻</strong>) — Clear all messages</div>
           </div>
         </div>
 
@@ -830,6 +839,9 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
 
     loadSavedSettings();
 
+    const initialGuideEl = document.getElementById("welcome-guide-bubble");
+    const GUIDE_HTML = initialGuideEl ? initialGuideEl.innerHTML : "Messages cleared! Tell me where you're headed or ask any fashion question.";
+
     let isSending = false;
 
     async function sendMessage(text) {
@@ -843,6 +855,7 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       document.querySelectorAll(".delivered").forEach(el => el.remove());
       appendMessage("user", text, true);
       showTyping();
+      const startedAt = Date.now();
 
       try {
         const res = await fetch("/api/brain", {
@@ -851,6 +864,10 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
           body: JSON.stringify({ chatId: sessionId, text, seedSamples: true, settings: getSelectedSettings() })
         });
         const data = await res.json();
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < 280) {
+          await new Promise((r) => setTimeout(r, 280 - elapsed));
+        }
         hideTyping();
         if (data.settings) {
           if (data.settings.personality) document.getElementById("setting-personality").value = data.settings.personality;
@@ -860,8 +877,8 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
         }
         if (data.cleared) {
           const thread = document.getElementById("chat-thread");
-          thread.innerHTML = '<div class="chat-date">iMessage · Today</div>';
-          appendMessage("assistant", data.reply || "Messages cleared! Tell me where you're headed or ask any fashion question.");
+          thread.innerHTML = '<div class="chat-date">iMessage · Today</div><div class="msg-row assistant"><div class="bubble">' + GUIDE_HTML + '</div></div>';
+          scrollThread();
           return;
         }
         appendMessage("assistant", data.reply || data.error || "No reply");

@@ -1,3 +1,5 @@
+import { fetchWebOutfitInspoWithLuxor, isWebInspoQuery } from "./luxor.js";
+
 /**
  * Fashionista Stylist Agent
  * - Uses Gemini or OpenAI when an API key is configured in env.
@@ -170,7 +172,7 @@ const SERIOUSNESS_PROMPTS = {
   strict: "Be direct, disciplined, and strict about dress codes, proportions, and polish.",
 };
 
-async function callExternalLLM({ text, userItems, apiKey, provider, settings = {}, history = [] }) {
+async function callExternalLLM({ text, userItems, apiKey, provider, settings = {}, history = [], webInspo = null }) {
   const closetList =
     userItems.length > 0
       ? userItems.map((i) => `- ${i.label} (${i.category}, color: ${i.color || "neutral"}, tags: ${(i.tags || []).join("/")})`).join("\n")
@@ -179,6 +181,11 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
   const personalityLine = PERSONALITY_PROMPTS[settings.personality] || PERSONALITY_PROMPTS.bestie;
   const humorLine = HUMOR_PROMPTS[settings.humor] || HUMOR_PROMPTS.medium;
   const seriousnessLine = SERIOUSNESS_PROMPTS[settings.seriousness] || SERIOUSNESS_PROMPTS.balanced;
+
+  const inspoBlock =
+    webInspo?.ok && webInspo.snippets?.length > 0
+      ? `\nLive web inspiration (fetched in isolated Luxor sandbox):\n${webInspo.snippets.map((s) => `- ${s}`).join("\n")}`
+      : "";
 
   const systemPrompt = [
     personalityLine,
@@ -189,9 +196,10 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
     "Choose the single best outfit (or 2 distinct options if helpful) and explain naturally why those pieces work together. Do not repeat a robotic template.",
     "Always list the chosen pieces clearly by category (Top, Bottom, Outerwear if used, Shoes) so it is easy to scan, and never put shirts or sweaters under Outerwear.",
     "You are trained on timeless Pinterest-style aesthetics (Old Money, Korean Minimal, Streetwear, Coastal Linen, Monochrome, Smart Casual)—apply that styling taste naturally whenever relevant.",
+    "Keep replies punchy and iMessage-length (under 140 words) so they are quick to read.",
     "",
     "User's Private Closet:",
-    closetList,
+    closetList + inspoBlock,
   ].join("\n");
 
   if (provider === "gemini") {
@@ -211,8 +219,9 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
         system_instruction: { parts: [{ text: systemPrompt }] },
         contents,
         generationConfig: {
-          maxOutputTokens: 1024,
+          maxOutputTokens: 520,
           temperature: 0.7,
+          thinkingConfig: { thinkingBudget: 0 },
         },
       }),
     });
@@ -228,26 +237,33 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
     return reply;
   }
 
-  if (provider === "openai") {
-    const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+  if (provider === "openai" || provider === "nebius") {
+    const isNebius = provider === "nebius";
+    const baseUrl = isNebius
+      ? (process.env.NEBIUS_BASE_URL || "https://api.tokenfactory.nebius.com/v1").replace(/\/+$/, "")
+      : "https://api.openai.com/v1";
+    const model = isNebius ? process.env.NEBIUS_MODEL_ID : process.env.OPENAI_MODEL || "gpt-4o-mini";
+    if (!model) throw new Error("Missing model id");
+    const messages = [
+      { role: "system", content: systemPrompt },
+      ...history.slice(-6).map((m) => ({
+        role: m.role === "assistant" ? "assistant" : "user",
+        content: m.text,
+      })),
+      { role: "user", content: text },
+    ];
+    const res = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: text },
-        ],
-      }),
+      body: JSON.stringify({ model, messages, max_tokens: 1024, temperature: 0.7 }),
     });
-    if (!res.ok) throw new Error(`OpenAI API ${res.status}`);
+    if (!res.ok) throw new Error(`${provider} API ${res.status}`);
     const data = await res.json();
     const reply = data?.choices?.[0]?.message?.content?.trim();
-    if (!reply) throw new Error("Empty OpenAI response");
+    if (!reply) throw new Error(`Empty ${provider} response`);
     return reply;
   }
 
@@ -361,15 +377,28 @@ export async function analyzeInspoImageWithGemini({
   }
 }
 
+let luxorBalanceEmpty = false;
+
 export async function runStylistAgent({ text, userItems, recommendForOccasion, settings = {}, history = [] }) {
+  const nebiusKey = process.env.NEBIUS_API_KEY;
+  const nebiusModel = process.env.NEBIUS_MODEL_ID;
   const geminiKey = process.env.GEMINI_API_KEY;
   const openaiKey = process.env.OPENAI_API_KEY;
+  const luxorKey = process.env.LUXOR_API_KEY;
 
-  if (geminiKey || openaiKey) {
+  let webInspo = null;
+  if (luxorKey && !luxorBalanceEmpty && isWebInspoQuery(text)) {
+    webInspo = await fetchWebOutfitInspoWithLuxor({ query: text, apiKey: luxorKey });
+    if (!webInspo?.ok && /balance is empty/i.test(webInspo?.reason || "")) {
+      luxorBalanceEmpty = true;
+    }
+  }
+
+  if ((nebiusKey && nebiusModel) || geminiKey || openaiKey) {
     try {
-      const provider = geminiKey ? "gemini" : "openai";
-      const apiKey = geminiKey || openaiKey;
-      const llmReply = await callExternalLLM({ text, userItems, apiKey, provider, settings, history });
+      const provider = nebiusKey && nebiusModel ? "nebius" : geminiKey ? "gemini" : "openai";
+      const apiKey = provider === "nebius" ? nebiusKey : geminiKey || openaiKey;
+      const llmReply = await callExternalLLM({ text, userItems, apiKey, provider, settings, history, webInspo });
       if (llmReply) {
         const lowerReply = llmReply.toLowerCase();
         const matchedItems = (userItems || []).filter((item) => {
