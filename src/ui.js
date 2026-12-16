@@ -402,7 +402,8 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       padding: 14px 12px 10px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 10px;
+      padding: 16px 14px 12px;
       background: var(--screen-bg);
     }
     .chat-date {
@@ -425,10 +426,10 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       align-items: flex-start;
     }
     .bubble {
-      padding: 9px 13px;
+      padding: 12px 15px;
       border-radius: 18px;
       font-size: 14px;
-      line-height: 1.38;
+      line-height: 1.52;
       white-space: pre-wrap;
       word-wrap: break-word;
     }
@@ -788,16 +789,53 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
           <div class="chat-date">iMessage · Today</div>
           <div class="msg-row assistant">
             <div class="bubble" id="welcome-guide-bubble"><strong>How to use Fashionista</strong>
+
 Ask naturally for any occasion (like <em>friends birthday</em> or <em>date night</em>) or any fashion question.
 
+
 <strong>Commands:</strong>
-• <strong>photo: &lt;item&gt;</strong> (or tap <strong>+</strong>) — Save clothes to your private closet
-• <strong>closet</strong> — View your saved clothes by category
-• <strong>remove &lt;item&gt;</strong> — Delete an item from your closet
-• <strong>vibe: &lt;style&gt;</strong> — Get Pinterest-style outfits (e.g. <em>vibe: old money</em>)
-• <strong>warmer / cooler / dressier / swap</strong> — Tweak the current outfit
-• <strong>profile</strong> — Set your gender, age, height, weight, body &amp; style goals
-• <strong>refresh</strong> (or <strong>↻</strong>) — Clear all messages</div>
+
+• <strong>photo: &lt;item&gt;</strong> (or tap <strong>+</strong>)
+  Save clothes to your private closet.
+
+• <strong>closet</strong>
+  View your saved clothes grouped by category.
+
+• <strong>remove &lt;item&gt;</strong>
+  Delete an item from your closet.
+
+• <strong>vibe: &lt;style&gt;</strong>
+  Get Pinterest-style outfits from your closet (e.g. <em>vibe: old money</em>).
+
+• <strong>warmer / cooler / dressier / swap</strong>
+  Tweak the current outfit without starting over.
+
+• <strong>profile</strong>
+  View or update your personal style &amp; body profile.
+
+• <strong>refresh</strong> (or <strong>↻</strong>)
+  Clear all messages and start fresh.</div>
+          </div>
+          <div class="msg-row assistant">
+            <div class="bubble" id="welcome-profile-bubble"><strong>Before we start — tell me about you!</strong>
+
+Share your details so I can tailor fits, proportions, and outfits specifically to your body and style:
+
+• <strong>Gender &amp; Age</strong> (e.g. Male, 24)
+
+• <strong>Height &amp; Weight</strong> (e.g. 5'10", 72 kg)
+
+• <strong>Body Type</strong> (Slim, Athletic, Average, Curvy, Broad, Plus-size, Petite)
+
+• <strong>Usually Wears</strong> <em>(optional)</em> — e.g. oversized tees, sneakers
+
+• <strong>Style Goal</strong> <em>(optional)</em> — how you want to change your style (e.g. sharper smart casual)
+
+• <strong>Detailed Body Type</strong> <em>(optional)</em> — describe how your body is shaped (e.g. belly is big but hands are skinny, or thin with big hips)
+
+
+Reply with:
+<em>profile: gender=..., age=..., height=..., weight=..., body=..., usual=..., goal=..., details=...</em></div>
           </div>
         </div>
 
@@ -981,6 +1019,8 @@ Ask naturally for any occasion (like <em>friends birthday</em> or <em>date night
 
     const initialGuideEl = document.getElementById("welcome-guide-bubble");
     const GUIDE_HTML = initialGuideEl ? initialGuideEl.innerHTML : "Messages cleared! Tell me where you're headed or ask any fashion question.";
+    const initialProfileEl = document.getElementById("welcome-profile-bubble");
+    const PROFILE_PROMPT_HTML = initialProfileEl ? initialProfileEl.innerHTML : "";
 
     let isSending = false;
 
@@ -1025,7 +1065,10 @@ Ask naturally for any occasion (like <em>friends birthday</em> or <em>date night
         }
         if (data.cleared) {
           const thread = document.getElementById("chat-thread");
-          thread.innerHTML = '<div class="chat-date">iMessage · Today</div><div class="msg-row assistant"><div class="bubble">' + GUIDE_HTML + '</div></div>';
+          thread.innerHTML =
+            '<div class="chat-date">iMessage · Today</div>' +
+            '<div class="msg-row assistant"><div class="bubble">' + GUIDE_HTML + '</div></div>' +
+            (PROFILE_PROMPT_HTML ? '<div class="msg-row assistant"><div class="bubble">' + PROFILE_PROMPT_HTML + '</div></div>' : '');
           scrollThread();
           return;
         }
