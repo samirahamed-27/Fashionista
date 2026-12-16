@@ -6,6 +6,7 @@ import {
   runStylistAgent,
 } from "./stylist.js";
 import { AESTHETIC_PLAYBOOK, detectAestheticVibe, recreateAestheticFromCloset } from "./inspo.js";
+import { CATEGORY_LABELS, getBodyProportionGuidance } from "./fashion-theory.js";
 
 /**
  * Fashionista private closet store & occasion-based outfit recommender.
@@ -16,24 +17,50 @@ const CATEGORY_KEYWORDS = {
   legwear: [
     "stocking", "stockings", "tights", "pantyhose", "fishnet", "fishnets",
     "leg warmer", "leg warmers", "knee-high", "thigh-high", "socks", "hosiery",
+    "thermal long johns", "leggings", "jeggings",
+  ],
+  bag: [
+    "tote", "satchel", "shoulder bag", "hobo bag", "bucket bag", "box bag",
+    "crossbody", "messenger bag", "camera bag", "clutch", "wristlet", "minaudiere",
+    "backpack", "duffel", "weekender", "briefcase", "fanny pack", "belt bag",
+    "waist pack", "purse", "handbag", "bag",
   ],
   outerwear: [
-    "jacket", "blazer", "coat", "cardigan", "overshirt", "shacket", "trench",
-    "puffer", "bomber", "varsity", "flannel", "windbreaker", "parka",
+    "jacket", "blazer", "coat", "trench", "overcoat", "topcoat", "pea coat",
+    "duffle coat", "parka", "shearling", "puffer", "bomber", "biker", "windbreaker",
+    "field jacket", "harrington", "coach jacket", "cardigan", "overshirt", "shacket",
+    "flannel", "cape", "poncho", "shrug", "bolero", "gilet", "tuxedo jacket",
   ],
   bottom: [
-    "jeans", "chinos", "trousers", "pants", "skirt", "skort", "shorts",
-    "slacks", "jorts", "cargo", "leggings", "culottes", "palazzo", "sweatpants", "track pants",
+    "jeans", "chinos", "khakis", "trousers", "pants", "slacks", "cargo",
+    "utility pants", "parachute pants", "palazzo", "gauchos", "culottes",
+    "sweatpants", "track pants", "skirt", "skort", "shorts", "bermuda",
+    "jorts", "biker shorts", "boardshorts",
   ],
-  onepiece: ["dress", "jumpsuit", "romper", "suit", "saree", "co-ord"],
+  onepiece: [
+    "dress", "jumpsuit", "romper", "overalls", "dungarees", "suit", "saree", "co-ord",
+  ],
   shoes: [
-    "sneakers", "loafers", "boots", "heels", "sandals", "shoes", "oxfords",
-    "mary janes", "ballet flats", "mules", "clogs", "slides",
+    "sneakers", "trainers", "loafers", "ballet flats", "slip-ons", "oxfords",
+    "brogues", "espadrilles", "boots", "heels", "pumps", "stilettos",
+    "kitten heels", "slingbacks", "wedges", "mules", "clogs", "sandals",
+    "slides", "flip-flops", "mary janes", "shoes",
   ],
   top: [
-    "shirt", "tee", "t-shirt", "baby tee", "crop top", "tank", "camisole", "cami",
-    "corset", "bodysuit", "blouse", "sweater", "hoodie", "sweatshirt", "polo",
-    "top", "kurta", "turtleneck", "mesh top", "tube top", "halter", "vest",
+    "shirt", "tee", "t-shirt", "baby tee", "crop top", "tank", "camisole",
+    "cami", "corset", "bustier", "peplum", "bodysuit", "blouse", "popover",
+    "tunic", "polo", "rugby", "sweater", "pullover", "turtleneck", "mock neck",
+    "hoodie", "sweatshirt", "mesh top", "tube top", "halter", "wrap top",
+    "sweater vest", "vest", "kurta", "top",
+  ],
+  accessory: [
+    "baseball cap", "dad hat", "beanie", "bucket hat", "fedora", "beret",
+    "panama hat", "flat cap", "visor", "balaclava", "hat", "cap",
+    "scarf", "snood", "necktie", "bow tie", "cravat", "pocket square", "shawl",
+    "earmuffs", "mittens", "gloves", "belt", "suspenders", "braces",
+    "necklace", "choker", "earrings", "hoops", "rings", "bracelet", "cuff",
+    "brooch", "anklet", "sunglasses", "shades", "glasses", "headband",
+    "claw clip", "scrunchie", "ribbon", "bow", "watch", "wallet", "tie",
   ],
 };
 
@@ -92,15 +119,9 @@ function inferColor(description) {
 
 function inferCategory(description) {
   const lower = description.toLowerCase();
-  // Check legwear and outerwear before top so stockings/tights or overshirts aren't misclassified
-  if (CATEGORY_KEYWORDS.legwear.some((w) => lower.includes(w))) return "legwear";
-  if (CATEGORY_KEYWORDS.outerwear.some((w) => lower.includes(w))) return "outerwear";
-  for (const [category, words] of Object.entries(CATEGORY_KEYWORDS)) {
-    if (category === "outerwear" || category === "legwear") continue;
-    if (words.some((w) => lower.includes(w))) return category;
-  }
-  if (/(watch|belt|bag|tote|crossbody|clutch|scarf|hat|cap|beanie|sunglasses|shades|tie|necklace|choker|earrings|rings|ribbon|bow|gloves)/.test(lower)) {
-    return "accessory";
+  // Priority order prevents compound words (e.g. "overshirt", "sweater vest", "belt bag", "stockings") from misclassifying
+  for (const cat of ["legwear", "bag", "outerwear", "shoes", "onepiece", "bottom", "accessory", "top"]) {
+    if (CATEGORY_KEYWORDS[cat].some((w) => lower.includes(w))) return cat;
   }
   return "top";
 }
@@ -138,16 +159,6 @@ function formatItemList(items) {
   if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
   return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
 }
-
-const CATEGORY_LABELS = {
-  top: "Top",
-  bottom: "Bottom",
-  legwear: "Legwear (Bottom Layer)",
-  outerwear: "Outerwear",
-  onepiece: "One-piece",
-  shoes: "Shoes",
-  accessory: "Accessory",
-};
 
 function formatOutfitBreakdown(items) {
   return items
@@ -652,11 +663,12 @@ export class ClosetStore {
 
     // Resolve pending category clarification if the AI wasn't sure about the last uploaded item
     if (user.pendingCategoryItem && !imageDataUrl && attachments.length === 0) {
-      const catMatch = trimmed.match(/\b(top|bottom|legwear|outerwear|onepiece|one-piece|shoes|shoe|accessory|accessories)\b/i);
+      const catMatch = trimmed.match(/\b(top|bottom|legwear|outerwear|onepiece|one-piece|shoes|shoe|bag|bags|accessory|accessories)\b/i);
       if (catMatch) {
         let chosenCat = catMatch[1].toLowerCase();
         if (chosenCat === "one-piece") chosenCat = "onepiece";
         if (chosenCat === "shoe") chosenCat = "shoes";
+        if (chosenCat === "bags") chosenCat = "bag";
         if (chosenCat === "accessories") chosenCat = "accessory";
         const pending = user.pendingCategoryItem;
         user.pendingCategoryItem = null;
@@ -696,11 +708,12 @@ export class ClosetStore {
             "Which category should I put it under?",
             "• top",
             "• bottom",
-            "• legwear (stockings, tights, socks)",
+            "• legwear (stockings, tights, socks, leggings)",
             "• outerwear",
-            "• onepiece (dress, jumpsuit)",
+            "• onepiece (dress, jumpsuit, overalls)",
             "• shoes",
-            "• accessory",
+            "• bag",
+            "• accessory (hats, belts, jewelry, scarves, eyewear)",
           ].join("\n"),
         };
       }

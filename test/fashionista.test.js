@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { createApp } from "../src/server.js";
 import { fetchWebOutfitInspoWithLuxor, isWebInspoQuery } from "../src/luxor.js";
+import { buildFashionTheoryPrompt, getBodyProportionGuidance } from "../src/fashion-theory.js";
 
 const TEST_SECRET = "whsec_" + Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
 
@@ -825,6 +826,40 @@ describe("Fashionista iMessage Stylist", () => {
       assert.equal(d3.ok, true);
       assert.match(d3.reply, /Mystery metallic harness wrap/i);
       assert.match(d3.reply, /Accessory/i);
+    });
+  });
+
+  it("classifies full wardrobe taxonomy (bags, legwear, accessories, shoes) and applies fashion theory", async () => {
+    const tips = getBodyProportionGuidance({
+      bodyType: "skinny fat",
+      detailedBodyType: "big belly, short shoulders, slim arms",
+    });
+    assert.ok(tips.length >= 2);
+    const theoryPrompt = buildFashionTheoryPrompt({ bodyType: "skinny fat" });
+    assert.match(theoryPrompt, /60-30-10/i);
+    assert.match(theoryPrompt, /RULE OF THIRDS/i);
+    assert.match(theoryPrompt, /SANDWICH METHOD/i);
+
+    await withServer({}, async (baseUrl) => {
+      const chatId = "taxonomy_user";
+      const expected = [
+        ["photo: black crossbody bag", "bag"],
+        ["photo: sheer fishnets", "legwear"],
+        ["photo: oversized corduroy shacket", "outerwear"],
+        ["photo: vintage jorts", "bottom"],
+        ["photo: pearl claw clip", "accessory"],
+        ["photo: silver ballet flats", "shoes"],
+        ["photo: lace corset", "top"],
+      ];
+      for (const [text, cat] of expected) {
+        const res = await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId, text }),
+        });
+        const data = await res.json();
+        assert.match(data.reply, new RegExp(`\\(${cat},`, "i"));
+      }
     });
   });
 });

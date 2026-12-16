@@ -1,4 +1,5 @@
 import { fetchWebOutfitInspoWithLuxor, isWebInspoQuery } from "./luxor.js";
+import { buildFashionTheoryPrompt, getBodyProportionGuidance, VALID_CATEGORIES } from "./fashion-theory.js";
 
 /**
  * Fashionista Stylist Agent
@@ -212,19 +213,22 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
   }
   const inspoBlock = inspoParts.length > 0 ? `\n\n${inspoParts.join("\n\n")}` : "";
 
+  const fashionTheoryBlock = buildFashionTheoryPrompt(profile);
+
   const systemPrompt = [
     personalityLine,
     humorLine,
     seriousnessLine,
     "Understand the user's occasion, mood, weather, or style inspiration naturally—never require special commands or rigid phrasing.",
     "When recommending an outfit, ONLY use items listed in their Private Closet below (never invent clothes they do not own). If their closet is missing something essential for that occasion, tell them honestly what is missing.",
-    "Style with Gen-Z taste and effortless cool—focus on silhouette contrast (baggy-on-fitted, cropped-over-long, micro-over-maxi), texture play, and intentional layering that actually makes the user excited to wear the fit.",
+    "",
+    "FASHION THEORY, COLOR THEORY, PROPORTIONS & GEN-Z LAYERING:",
+    fashionTheoryBlock,
+    "",
+    "Choose the single best outfit (or 2 distinct options if helpful) and explain naturally why those pieces work together using color theory (60-30-10), proportions (Rule of Thirds / Sandwich Method), and vibe. Do not repeat a robotic template.",
     "When their closet has compatible pieces, feel free to layer creatively: e.g. layering two tops together (fitted tee/turtleneck under an unbuttoned shirt), layering two skirts or a skirt over wide-leg pants, and pairing legwear (such as black full-length stockings or tights) as an extra bottom layer under skirts, shorts, or dresses.",
-    "Draw from current Pinterest outfit boards and Instagram Reels/Posts fashion trends & hashtags (#OOTD, #GRWM, #GenZFashion, #StreetStyle, #LayeringFits). When live Pinterest/Instagram snippets are provided below, weave those exact trend cues into your fit.",
-    "Choose the single best outfit (or 2 distinct options if helpful) and explain naturally why those pieces work together. Do not repeat a robotic template.",
-    "If the User Personal Profile is provided, personalize your fit, proportion, layering, and styling advice specifically for their body type, height, weight, detailed proportions, age, and style goal.",
-    "Always list the chosen pieces clearly by category (Top, Bottom, Legwear (Bottom Layer) if used, Outerwear if used, Shoes, Accessory if used) so it is easy to scan. Never put shirts/sweaters under Outerwear, and never put stockings/tights under Top.",
-    "Keep replies punchy, scannable, and iMessage-length (under 150 words) so they are quick and fun to read.",
+    "Always list the chosen pieces clearly by category (Top, Bottom, Legwear (Bottom Layer) if used, Outerwear if used, Shoes, Bag if used, Accessory if used) so it is easy to scan. Never put shirts/sweaters under Outerwear, and never put stockings/tights under Top.",
+    "Keep replies punchy, scannable, and iMessage-length (under 160 words) so they are quick and fun to read.",
     "",
     "User's Private Closet:",
     closetList + profileBlock + inspoBlock,
@@ -332,10 +336,12 @@ export async function analyzeClothingImageWithGemini({
     const prompt = [
       `Analyze this clothing or fashion item photo. User caption: "${caption}".`,
       `Return ONLY valid JSON with keys:`,
-      `{"label": "short descriptive name like Black full-length stockings or Oversized denim jacket", "category": "top|bottom|legwear|outerwear|onepiece|shoes|accessory|unsure", "color": "primary color", "tags": ["formal|smart|casual|athletic|winter|warm|summer"], "confident": true}`,
+      `{"label": "short descriptive name like Black full-length stockings or Oversized denim jacket", "category": "top|bottom|legwear|outerwear|onepiece|shoes|bag|accessory|unsure", "color": "primary color", "tags": ["formal|smart|casual|athletic|winter|warm|summer"], "confident": true}`,
       `Rules:`,
-      `- Use "legwear" for stockings, tights, fishnets, socks, or leg warmers.`,
-      `- If the item does not clearly fit any of top, bottom, legwear, outerwear, onepiece, shoes, or accessory—or you are unsure—set "category" to "unsure" and "confident" to false.`,
+      `- Use "legwear" for stockings, tights, fishnets, socks, leg warmers, or leggings.`,
+      `- Use "bag" for totes, crossbodies, backpacks, clutches, purses, or shoulder bags.`,
+      `- Use "accessory" for hats, caps, beanies, scarves, belts, sunglasses, jewelry, hair clips, or watches.`,
+      `- If the item does not clearly fit any of ${VALID_CATEGORIES.join(", ")}—or you are unsure—set "category" to "unsure" and "confident" to false.`,
     ].join("\n");
 
     const res = await fetchImpl(url, {
@@ -371,7 +377,7 @@ export async function analyzeClothingImageWithGemini({
     if (!text) return null;
     const parsed = JSON.parse(text);
     if (!parsed?.label) return null;
-    const validCategories = ["top", "bottom", "legwear", "outerwear", "onepiece", "shoes", "accessory", "unsure"];
+    const validCategories = [...VALID_CATEGORIES, "unsure"];
     const cat = validCategories.includes(String(parsed.category || "").toLowerCase())
       ? String(parsed.category).toLowerCase()
       : "unsure";
@@ -502,7 +508,8 @@ export async function runStylistAgent({ text, userItems, recommendForOccasion, s
   const occasion = inferOccasionFromText(text);
   if (occasion) {
     const rec = recommendForOccasion(occasion);
-    if (rec?.ok && (profile.styleGoal || profile.bodyType || profile.detailedBodyType)) {
+    const bodyTips = getBodyProportionGuidance(profile);
+    if (rec?.ok && (bodyTips.length > 0 || profile.styleGoal || profile.bodyType || profile.detailedBodyType)) {
       const fitNotes = [];
       if (profile.detailedBodyType) {
         fitNotes.push(`Tailored for your proportions (${profile.detailedBodyType})`);
@@ -512,7 +519,8 @@ export async function runStylistAgent({ text, userItems, recommendForOccasion, s
       if (profile.styleGoal) {
         fitNotes.push(`leaning toward your "${profile.styleGoal}" style goal`);
       }
-      rec.reply = `${rec.reply}\n\nFit note: ${fitNotes.join(", ")}.`;
+      const theoryNote = bodyTips.length > 0 ? ` ${bodyTips[0]}` : "";
+      rec.reply = `${rec.reply}\n\nFit & proportion note: ${fitNotes.join(", ")}.${theoryNote}`;
     }
     return rec;
   }
