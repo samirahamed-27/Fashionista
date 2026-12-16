@@ -1,4 +1,10 @@
-import { analyzeClothingImageWithGemini, analyzeInspoImageWithGemini, runStylistAgent } from "./stylist.js";
+import {
+  analyzeClothingImageWithGemini,
+  analyzeInspoImageWithGemini,
+  extractProfileWithAI,
+  looksLikeProfileInput,
+  runStylistAgent,
+} from "./stylist.js";
 import { AESTHETIC_PLAYBOOK, detectAestheticVibe, recreateAestheticFromCloset } from "./inspo.js";
 
 /**
@@ -508,21 +514,17 @@ export class ClosetStore {
             p.usualClothing ? `• Usually wears: ${p.usualClothing}` : null,
             p.styleGoal ? `• Style goal: ${p.styleGoal}` : null,
             "",
-            "To update any field, text:",
-            'profile: gender=..., age=..., height=..., weight=..., body=..., usual=..., goal=..., details=...',
+            "Just reply naturally in your own words (a paragraph or quick notes) whenever you want to update it!",
           ].filter((l) => l !== null)
         : [
-            "No style profile saved yet. Tell me about you so I can tailor fits and proportions:",
+            "No style profile saved yet. Just reply naturally in your own words — a paragraph or quick notes:",
             "",
-            "• Gender & Age (e.g. Male, 24)",
-            "• Height & Weight (e.g. 5'10\", 72 kg)",
-            "• Body Type (Slim, Athletic, Average, Curvy, Broad, Plus-size, Petite)",
-            "• Usually Wears (optional) — e.g. oversized tees, sneakers",
+            "• Gender & Age (e.g. Male, 27)",
+            "• Height & Weight (e.g. 5'8\", 75 kg)",
+            "• Body Type (e.g. skinny fat, athletic, curvy, slim)",
+            "• Usually Wears (optional) — e.g. fitted shirts, oversized tees",
             "• Style Goal (optional) — how you want to change your style",
             "• Detailed Body Type (optional) — e.g. belly is big but hands are skinny, or thin with big hips",
-            "",
-            "Reply with:",
-            'profile: gender=..., age=..., height=..., weight=..., body=..., usual=..., goal=..., details=...',
           ];
       return {
         profile: { ...p },
@@ -531,50 +533,26 @@ export class ClosetStore {
       };
     }
 
-    if (/^profile\s*:/i.test(trimmed)) {
-      const raw = trimmed.replace(/^profile\s*:\s*/i, "").trim();
-      const keyMap = {
-        gender: "gender",
-        sex: "gender",
-        age: "age",
-        height: "height",
-        ht: "height",
-        weight: "weight",
-        wt: "weight",
-        body: "bodyType",
-        bodytype: "bodyType",
-        "body type": "bodyType",
-        usual: "usualClothing",
-        usually: "usualClothing",
-        wear: "usualClothing",
-        clothing: "usualClothing",
-        usualclothing: "usualClothing",
-        goal: "styleGoal",
-        style: "styleGoal",
-        stylegoal: "styleGoal",
-        change: "styleGoal",
-        details: "detailedBodyType",
-        detail: "detailedBodyType",
-        detailed: "detailedBodyType",
-        detailedbodytype: "detailedBodyType",
-        "detailed body type": "detailedBodyType",
-      };
-      const patch = {};
-      const parts = raw.split(/\s*[;\n]\s*|\s*,\s*(?=[a-zA-Z ]+\s*[:=])/);
-      for (const part of parts) {
-        const m = part.match(/^([a-zA-Z ]+?)\s*[:=]\s*(.+)$/);
-        if (m) {
-          const mapped = keyMap[m[1].trim().toLowerCase()];
-          if (mapped) patch[mapped] = m[2].trim();
-        }
-      }
-      if (Object.keys(patch).length === 0 && raw) {
-        patch.detailedBodyType = raw;
-      }
+    if (looksLikeProfileInput(trimmed)) {
+      const patch = await extractProfileWithAI({ text: trimmed });
       const updated = this.updateProfile(userId, patch);
+      const summaryLines = [
+        updated.gender ? `• Gender: ${updated.gender}` : null,
+        updated.age ? `• Age: ${updated.age}` : null,
+        updated.height ? `• Height: ${updated.height}` : null,
+        updated.weight ? `• Weight: ${updated.weight}` : null,
+        updated.bodyType ? `• Body type: ${updated.bodyType}` : null,
+        updated.detailedBodyType ? `• Proportions: ${updated.detailedBodyType}` : null,
+        updated.usualClothing ? `• Usually wears: ${updated.usualClothing}` : null,
+        updated.styleGoal ? `• Style goal: ${updated.styleGoal}` : null,
+      ].filter(Boolean);
+
       return {
         profile: updated,
-        reply: "Got it! I saved your personal style profile and will tailor future outfits to your proportions, fit, and style goals.",
+        reply:
+          summaryLines.length > 0
+            ? `Got it! Here is what I saved to your personal profile:\n\n${summaryLines.join("\n")}\n\nAll future outfit recommendations will be tailored to your body, proportions, and style goals!`
+            : "Got it! I saved your personal style profile and will tailor future outfits to your proportions, fit, and style goals.",
       };
     }
 

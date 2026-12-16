@@ -481,3 +481,163 @@ export async function runStylistAgent({ text, userItems, recommendForOccasion, s
       "I'm here for any fashion question—tell me what you're dressing for (even something specific like a friend's birthday, rooftop drinks, or a rainy commute), ask what goes with a piece you own, or send a clothing photo to save it to your closet.",
   };
 }
+
+export function looksLikeProfileInput(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return false;
+  if (/^profile\s*:/i.test(raw)) return true;
+
+  // Don't hijack explicit occasion / outfit / photo / command messages
+  if (/^(photo:|add:|closet:|vibe:|inspo:|remove:|delete:|help|commands|settings|closet|refresh|start)/i.test(raw)) {
+    return false;
+  }
+
+  let signals = 0;
+  if (/\b(male|female|man|woman|boy|girl|guy|non-?binary)\b/i.test(raw)) signals++;
+  if (/\b\d{1,2}\s*(?:year|yr)s?\s*old\b|\b\d{1,2}\s*yo\b|\bage\s*[:=]?\s*\d{1,2}\b/i.test(raw)) signals++;
+  if (/\b\d'\d{1,2}"?\b|\b\d{3}\s*cm\b|\bheight\b/i.test(raw)) signals++;
+  if (/\b\d{2,3}\s*(?:kgs?|lbs?|pounds?)\b|\bweight\b/i.test(raw)) signals++;
+  if (/\b(skinny\s*fat|body\s*type|athletic|curvy|petite|plus-?size|broad\s*shoulders|wide\s*hips|big\s*belly|slim\s*hands|slim\s*arms|chubby|pear\s*shaped|hourglass|ectomorph|endomorph|mesomorph)\b/i.test(raw)) signals++;
+  if (/\b(usually\s*wear|change\s*my\s*style|want\s*my\s*style)\b/i.test(raw)) signals++;
+
+  return signals >= 2;
+}
+
+export function extractProfileLocally(text) {
+  const raw = String(text || "").replace(/^profile\s*:\s*/i, "").trim();
+  const patch = {};
+
+  // Support optional key=value pairs if someone happens to use them
+  const keyMap = {
+    gender: "gender",
+    sex: "gender",
+    age: "age",
+    height: "height",
+    ht: "height",
+    weight: "weight",
+    wt: "weight",
+    body: "bodyType",
+    bodytype: "bodyType",
+    "body type": "bodyType",
+    usual: "usualClothing",
+    usually: "usualClothing",
+    wear: "usualClothing",
+    clothing: "usualClothing",
+    usualclothing: "usualClothing",
+    goal: "styleGoal",
+    style: "styleGoal",
+    stylegoal: "styleGoal",
+    change: "styleGoal",
+    details: "detailedBodyType",
+    detail: "detailedBodyType",
+    detailed: "detailedBodyType",
+    detailedbodytype: "detailedBodyType",
+    "detailed body type": "detailedBodyType",
+  };
+  const kvParts = raw.split(/\s*[;\n]\s*|\s*,\s*(?=[a-zA-Z ]+\s*[:=])/);
+  for (const part of kvParts) {
+    const m = part.match(/^([a-zA-Z ]+?)\s*[:=]\s*(.+)$/);
+    if (m) {
+      const mapped = keyMap[m[1].trim().toLowerCase()];
+      if (mapped) patch[mapped] = m[2].trim();
+    }
+  }
+
+  // Natural language extraction (fills any fields not already matched)
+  if (!patch.gender) {
+    const g = raw.match(/\b(non-?binary|female|male|woman|man|girl|guy)\b/i);
+    if (g) patch.gender = g[1].replace(/^man$|^guy$/i, "Male").replace(/^woman$|^girl$/i, "Female");
+  }
+  if (!patch.age) {
+    const a = raw.match(/\b(\d{1,2})\s*(?:year|yr)s?\s*old\b|\b(\d{1,2})\s*yo\b/i);
+    if (a) patch.age = a[1] || a[2];
+  }
+  if (!patch.height) {
+    const h = raw.match(/\b(\d'\d{1,2}"?|\d{3}\s*cm)\b/i);
+    if (h) patch.height = h[1];
+  }
+  if (!patch.weight) {
+    const w = raw.match(/\b(\d{2,3}\s*(?:kgs?|lbs?|pounds?))\b/i);
+    if (w) patch.weight = w[1];
+  }
+  if (!patch.bodyType) {
+    const b = raw.match(/\b(skinny\s*fat|broad\s*\/\s*muscular|plus-?size|athletic|average|curvy|petite|slim|lean|muscular|chubby|heavy)\b/i);
+    if (b) patch.bodyType = b[1];
+  }
+  if (!patch.usualClothing) {
+    const u = raw.match(/(?:usually\s*wear|mostly\s*wear)\s+([^.;\n]+?)(?=(?:,?\s*(?:i\s+want|want\s+to|my\s+style|and\s+my\s+style)|[.;\n]|$))/i);
+    if (u) patch.usualClothing = u[1].trim();
+  }
+  if (!patch.styleGoal) {
+    const s = raw.match(/(?:want\s+to\s+change\s+my\s+style\s+(?:to\s+)?|style\s+goal\s*(?:is|:)?\s*)([^.;\n]+)/i);
+    if (s) patch.styleGoal = s[1].trim();
+  }
+  if (!patch.detailedBodyType) {
+    const propClauses = raw
+      .split(/[,\n.;]+/)
+      .map((s) => s.trim())
+      .filter((s) => /\b(belly|stomach|tummy|waist|hip|hips|shoulder|shoulders|hand|hands|arm|arms|leg|legs|thigh|thighs|chest|torso|neck|frame)\b/i.test(s));
+    if (propClauses.length > 0) {
+      patch.detailedBodyType = propClauses.join(", ");
+    }
+  }
+
+  return patch;
+}
+
+export async function extractProfileWithAI({
+  text,
+  apiKey = process.env.GEMINI_API_KEY || "",
+  fetchImpl = fetch,
+}) {
+  const localPatch = extractProfileLocally(text);
+  if (!apiKey) return localPatch;
+
+  try {
+    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const prompt = [
+      "Extract the user's personal style & body profile from their message.",
+      "Return ONLY a JSON object with these string keys (use empty string \"\" if not mentioned):",
+      "gender, age, height, weight, bodyType, detailedBodyType, usualClothing, styleGoal",
+      "For detailedBodyType, capture specific body proportions or fit challenges (e.g. 'big belly, short shoulders, slim hands').",
+      "For styleGoal, capture how they want to change or improve their style.",
+      "",
+      `User message: ${JSON.stringify(String(text || ""))}`,
+    ].join("\n");
+
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          maxOutputTokens: 256,
+          temperature: 0.1,
+          responseMimeType: "application/json",
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return localPatch;
+    const data = await res.json();
+    const rawText = (data?.candidates?.[0]?.content?.parts || [])
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("")
+      .trim();
+    if (!rawText) return localPatch;
+
+    const parsed = JSON.parse(rawText);
+    const merged = { ...localPatch };
+    for (const k of ["gender", "age", "height", "weight", "bodyType", "detailedBodyType", "usualClothing", "styleGoal"]) {
+      if (typeof parsed[k] === "string" && parsed[k].trim()) {
+        merged[k] = parsed[k].trim();
+      }
+    }
+    return merged;
+  } catch {
+    return localPatch;
+  }
+}

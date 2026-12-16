@@ -670,6 +670,42 @@ describe("Fashionista iMessage Stylist", () => {
       const recData = await recRes.json();
       assert.equal(recData.ok, true);
       assert.ok(recData.reply.length > 40);
+
+      // 5. Natural paragraph & short multi-line profile inputs work without formatted syntax
+      const paraChat = "natural_para_user";
+      const paraRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId: paraChat,
+          text: "I am a 27 year old male 5'8 in height and am 75kgs, my body type is skinny fat, my belly is pretty big with short shoulders, slim hands, i usually wear fitting cloths and mostly shirts, i want to change my style to complement my body so i dont look fat and that my style is more trendy",
+        }),
+      });
+      const paraData = await paraRes.json();
+      assert.equal(paraData.ok, true);
+      assert.match(paraData.profile.gender, /male/i);
+      assert.equal(paraData.profile.age, "27");
+      assert.equal(paraData.profile.height, "5'8");
+      assert.match(paraData.profile.weight, /75kg/i);
+      assert.match(paraData.profile.bodyType, /skinny fat/i);
+      assert.match(paraData.profile.detailedBodyType, /belly/i);
+
+      const shortChat = "short_notes_user";
+      const shortRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId: shortChat,
+          text: "male, 27 year old\n5'11 75kg\nskinny fat",
+        }),
+      });
+      const shortData = await shortRes.json();
+      assert.equal(shortData.ok, true);
+      assert.match(shortData.profile.gender, /male/i);
+      assert.equal(shortData.profile.age, "27");
+      assert.equal(shortData.profile.height, "5'11");
+      assert.match(shortData.profile.weight, /75kg/i);
+      assert.match(shortData.profile.bodyType, /skinny fat/i);
     });
   });
 });

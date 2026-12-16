@@ -834,8 +834,7 @@ Share your details so I can tailor fits, proportions, and outfits specifically t
 • <strong>Detailed Body Type</strong> <em>(optional)</em> — describe how your body is shaped (e.g. belly is big but hands are skinny, or thin with big hips)
 
 
-Reply with:
-<em>profile: gender=..., age=..., height=..., weight=..., body=..., usual=..., goal=..., details=...</em></div>
+Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5'8, 75kg, skinny fat, big belly, slim arms, usually wear fitted shirts, want trendy outfits"</em>.</div>
           </div>
         </div>
 
