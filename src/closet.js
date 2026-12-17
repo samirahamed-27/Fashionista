@@ -330,6 +330,7 @@ export class ClosetStore {
         pendingCategoryItem: null,
         pendingOutfitPhoto: null,
         lastPhoto: null,
+        recentItemIds: [],
         testClosetEnabled: false,
         settings: {
           humor: "medium",
@@ -491,16 +492,33 @@ export class ClosetStore {
 
     if (swap) user.offset += 1;
 
-    const buildCombo = (offset, { includeOuterwear = true } = {}) => {
+    const occasionSeed = String(occasionRule.label || "")
+      .split("")
+      .reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+    const baseOffset = user.offset + occasionSeed;
+    const recentSet = new Set(user.recentItemIds || []);
+
+    const buildCombo = (offset, { includeOuterwear = true, allowOnePiece = true } = {}) => {
       const usedIds = new Set();
       const pickedColors = [];
       const pickedTextures = [];
 
       const scoreCandidate = (item, preferWarm, preferDressy) => {
         let score = 0;
+        if (recentSet.has(item.id)) score -= 8;
         if (preferWarm && (item.tags.includes("warm") || item.tags.includes("winter"))) score += 4;
         if (preferDressy && (item.tags.includes("formal") || item.tags.includes("smart"))) score += 4;
         if (cooler && item.tags.includes("summer")) score += 4;
+        // Occasion flavor bonus so party/date/casual/office pull distinct pieces
+        if (/birthd|party|concert|club|night/i.test(occasionRule.label) && /(mesh|corset|cargo|mini|leather|combat|mary janes|silver|baby tee)/i.test(item.label)) {
+          score += 3;
+        } else if (/date|dinner/i.test(occasionRule.label) && /(silk|satin|slip|leather|blazer|loafers|kitten|midi|turtleneck)/i.test(item.label)) {
+          score += 3;
+        } else if (/office|work|meeting/i.test(occasionRule.label) && /(blazer|trousers|oxford|chinos|turtleneck|loafers|tote)/i.test(item.label)) {
+          score += 3;
+        } else if (/casual|coffee|brunch|hangout/i.test(occasionRule.label) && /(jorts|denim|baby tee|hoodie|sneakers|shacket|cargo|tee)/i.test(item.label)) {
+          score += 3;
+        }
         // Color harmony: neutrals pair with anything; avoid repeating two non-neutral colors
         const color = item.color || "neutral";
         if (NEUTRAL_COLORS.has(color) || pickedColors.length === 0) {
@@ -528,10 +546,10 @@ export class ClosetStore {
         return chosen;
       };
 
-      const onePiece = pickByCategory("onepiece", matchingItems, warmer, dressier);
-      const top = pickByCategory("top", matchingItems, warmer, dressier) || pickByCategory("top", user.items, warmer, dressier);
-      const bottom = pickByCategory("bottom", matchingItems, false, dressier) || pickByCategory("bottom", user.items, false, dressier);
-      const legwear = (onePiece || /(skirt|shorts|skort|dress)/i.test(bottom?.label || "") || warmer)
+      const onePiece = allowOnePiece ? pickByCategory("onepiece", matchingItems, warmer, dressier) : null;
+      const top = onePiece ? null : (pickByCategory("top", matchingItems, warmer, dressier) || pickByCategory("top", user.items, warmer, dressier));
+      const bottom = onePiece ? null : (pickByCategory("bottom", matchingItems, false, dressier) || pickByCategory("bottom", user.items, false, dressier));
+      const legwear = (onePiece || /(skirt|shorts|skort|jorts|dress)/i.test(bottom?.label || "") || warmer)
         ? pickByCategory("legwear", user.items, warmer, dressier)
         : null;
       const shoes = pickByCategory("shoes", matchingItems, false, dressier) || pickByCategory("shoes", user.items, false, dressier);
@@ -540,14 +558,19 @@ export class ClosetStore {
         : warmer
           ? pickByCategory("outerwear", user.items, true, dressier) || pickByCategory("outerwear", user.items)
           : pickByCategory("outerwear", matchingItems, false, dressier);
+      const bag = pickByCategory("bag", user.items, false, dressier);
+      const accessory = pickByCategory("accessory", user.items, false, dressier);
 
       return onePiece
-        ? [onePiece, legwear, outerwear, shoes].filter(Boolean)
-        : [top, bottom, legwear, outerwear, shoes].filter(Boolean);
+        ? [onePiece, legwear, outerwear, shoes, bag, accessory].filter(Boolean)
+        : [top, bottom, legwear, outerwear, shoes, bag, accessory].filter(Boolean);
     };
 
     const comboKey = (items) => items.map((i) => i.id).join("|");
-    const firstCombo = buildCombo(user.offset, { includeOuterwear: true });
+    const firstCombo = buildCombo(baseOffset, {
+      includeOuterwear: true,
+      allowOnePiece: /wedding|gala|date/i.test(occasionRule.label) && (baseOffset % 2 === 0),
+    });
 
     if (firstCombo.length === 0) {
       return {
@@ -559,19 +582,24 @@ export class ClosetStore {
     const combos = [firstCombo];
     const seen = new Set([comboKey(firstCombo)]);
 
-    // Try generating a second distinct outfit option
-    const altWithDifferentOffset = buildCombo(user.offset + 1, { includeOuterwear: true });
+    // Try generating a second distinct outfit option (always contrasting: separates vs onepiece or rotated offset)
+    const altWithDifferentOffset = buildCombo(baseOffset + 1, {
+      includeOuterwear: true,
+      allowOnePiece: !firstCombo.some((i) => i.category === "onepiece") && (baseOffset % 2 === 1),
+    });
     if (altWithDifferentOffset.length > 0 && !seen.has(comboKey(altWithDifferentOffset))) {
       combos.push(altWithDifferentOffset);
       seen.add(comboKey(altWithDifferentOffset));
     } else if (!warmer) {
-      // If all categories only have one option, offer a lighter variation without outerwear
-      const lighterAlt = buildCombo(user.offset, { includeOuterwear: false });
+      const lighterAlt = buildCombo(baseOffset, { includeOuterwear: false, allowOnePiece: false });
       if (lighterAlt.length > 0 && !seen.has(comboKey(lighterAlt))) {
         combos.push(lighterAlt);
         seen.add(comboKey(lighterAlt));
       }
     }
+
+    user.offset += 1;
+    user.recentItemIds = [...new Set(combos.flat().map((i) => i.id))].slice(-12);
 
     user.lastOccasion = occasionRule;
 

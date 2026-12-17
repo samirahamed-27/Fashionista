@@ -1,4 +1,4 @@
-import { fetchWebOutfitInspoWithLuxor, isWebInspoQuery } from "./luxor.js";
+import { fetchPinterestAndInstaTrends, fetchWebOutfitInspoWithLuxor, isWebInspoQuery } from "./luxor.js";
 import { buildFashionTheoryPrompt, getBodyProportionGuidance, VALID_CATEGORIES } from "./fashion-theory.js";
 
 /**
@@ -229,6 +229,7 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
     fashionTheoryBlock,
     "",
     "Choose the single best outfit (or 2 distinct options if helpful) and explain naturally why those pieces work together using color theory (60-30-10), proportions (Rule of Thirds / Sandwich Method), and vibe. Do not repeat a robotic template.",
+    "STRICT VARIETY RULE: Never repeat the same basic outfit across different occasions or recent turns in the conversation! Actively vary silhouettes and use statement/trend pieces from the closet (e.g., cargo pants, satin midi skirt, silk slip dress, pleated mini skirt, leather biker jacket, corduroy shacket, mesh top, baby tee, combat boots, Mary Janes, stockings/fishnets, bags, accessories) matched to the exact occasion.",
     "When their closet has compatible pieces, feel free to layer creatively: e.g. layering two tops together (fitted tee/turtleneck under an unbuttoned shirt), layering two skirts or a skirt over wide-leg pants, and pairing legwear (such as black full-length stockings or tights) as an extra bottom layer under skirts, shorts, or dresses.",
     "Always list the chosen pieces clearly by category (Top, Bottom, Legwear (Bottom Layer) if used, Outerwear if used, Shoes, Bag if used, Accessory if used) so it is easy to scan. Never put shirts/sweaters under Outerwear, and never put stockings/tights under Top.",
     "Keep replies punchy, scannable, and iMessage-length (under 160 words) so they are quick and fun to read.",
@@ -596,6 +597,9 @@ export async function runStylistAgent({ text, userItems, recommendForOccasion, s
     if (!webInspo?.ok && /balance is empty/i.test(webInspo?.reason || "")) {
       luxorBalanceEmpty = true;
     }
+  }
+  if (!webInspo?.ok && (isWebInspoQuery(text) || inferOccasionFromText(text)) && (nebiusKey || geminiKey || openaiKey)) {
+    webInspo = await fetchPinterestAndInstaTrends({ query: text });
   }
 
   if ((nebiusKey && nebiusModel) || geminiKey || openaiKey) {

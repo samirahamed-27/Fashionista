@@ -981,4 +981,35 @@ describe("Fashionista iMessage Stylist", () => {
       assert.match(closetData.reply, /custom emerald hoodie/i);
     });
   });
+
+  it("gives distinct outfit suggestions across different occasions with the 51-item test closet", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "variety_user";
+
+      const dateRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "date night", useTestCloset: true }),
+      });
+      const dateData = await dateRes.json();
+
+      const bdayRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "friends birthday", useTestCloset: true }),
+      });
+      const bdayData = await bdayRes.json();
+
+      const officeRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "office", useTestCloset: true }),
+      });
+      const officeData = await officeRes.json();
+
+      assert.notEqual(dateData.reply, bdayData.reply);
+      assert.notEqual(bdayData.reply, officeData.reply);
+      assert.notEqual(dateData.reply, officeData.reply);
+    });
+  });
 });

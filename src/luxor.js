@@ -90,3 +90,57 @@ export async function fetchWebOutfitInspoWithLuxor({
     }
   }
 }
+
+const trendCache = new Map();
+const TREND_CACHE_TTL_MS = 15 * 60 * 1000;
+
+async function fetchDdgSnippets(queryStr, fetchImpl = fetch) {
+  try {
+    const url = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(queryStr);
+    const res = await fetchImpl(url, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const matches = [...html.matchAll(/class="result__snippet[^"]*"[^>]*>(.*?)<\/a>/gs)];
+    return matches
+      .slice(0, 2)
+      .map((m) => m[1].replace(/<[^>]+>/g, "").trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Fetch Pinterest outfit board & Instagram Reels/Posts fashion hashtag trends for an occasion/vibe.
+ * Uses a 15-minute cache so repeated requests stay fast.
+ */
+export async function fetchPinterestAndInstaTrends({ query, fetchImpl = fetch }) {
+  const cleanQuery = String(query || "")
+    .replace(/^(vibe:|inspo:|pinterest:|instagram:|ig:|trend:|search:)\s*/i, "")
+    .trim();
+  if (!cleanQuery) return { ok: false, pinterest: [], instagram: [], snippets: [] };
+
+  const cacheKey = cleanQuery.toLowerCase();
+  const cached = trendCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < TREND_CACHE_TTL_MS) {
+    return cached.value;
+  }
+
+  const [pinterest, instagram] = await Promise.all([
+    fetchDdgSnippets(`site:pinterest.com ${cleanQuery} gen z outfit inspo layering`, fetchImpl),
+    fetchDdgSnippets(`(site:instagram.com/reel OR site:instagram.com/p) ${cleanQuery} #ootd #genzfashion #streetstyle #grwm`, fetchImpl),
+  ]);
+
+  const value = {
+    ok: pinterest.length > 0 || instagram.length > 0,
+    query: cleanQuery,
+    pinterest,
+    instagram,
+    snippets: [...pinterest, ...instagram],
+  };
+  trendCache.set(cacheKey, { ts: Date.now(), value });
+  return value;
+}
