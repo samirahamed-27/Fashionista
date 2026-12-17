@@ -6,8 +6,9 @@ import { redactPii } from "./security.js";
  * Web users never see another person's turns or closet items.
  */
 export class TurnMirror {
-  constructor(maxTurns = 5) {
+  constructor(maxTurns = 5, maxUserTurns = 40) {
     this.maxTurns = maxTurns;
+    this.maxUserTurns = maxUserTurns;
     this.byUser = new Map();
     this.linqTurns = [];
   }
@@ -26,8 +27,8 @@ export class TurnMirror {
     }
     const list = this.byUser.get(userId);
     list.push(entry);
-    if (list.length > this.maxTurns) {
-      this.byUser.set(userId, list.slice(-this.maxTurns));
+    if (list.length > this.maxUserTurns) {
+      this.byUser.set(userId, list.slice(-this.maxUserTurns));
     }
 
     if (channel === "linq") {

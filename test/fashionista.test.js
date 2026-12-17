@@ -1061,4 +1061,31 @@ describe("Fashionista iMessage Stylist", () => {
       assert.doesNotMatch(dateData.reply, /^Bag:/m);
     });
   });
+
+  it("retains full chat history during a session and clears it on refresh", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "session_history_user";
+      for (const msg of ["START", "photo: black tee", "photo: blue jeans", "date night", "warmer", "closet"]) {
+        await fetch(`${baseUrl}/api/brain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId, text: msg }),
+        });
+      }
+
+      const turnsRes = await fetch(`${baseUrl}/api/turns?chatId=${encodeURIComponent(chatId)}`);
+      const turnsData = await turnsRes.json();
+      assert.equal(turnsData.turns.length, 12);
+
+      await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "refresh" }),
+      });
+
+      const afterRes = await fetch(`${baseUrl}/api/turns?chatId=${encodeURIComponent(chatId)}`);
+      const afterData = await afterRes.json();
+      assert.equal(afterData.turns.length, 0);
+    });
+  });
 });

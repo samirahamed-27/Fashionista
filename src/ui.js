@@ -1277,7 +1277,10 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
       const data = await res.json();
       if (!data.turns || data.turns.length === 0) return;
       const thread = document.getElementById("chat-thread");
-      thread.innerHTML = '<div class="chat-date">iMessage · Today</div>';
+      thread.innerHTML =
+        '<div class="chat-date">iMessage · Today</div>' +
+        '<div class="msg-row assistant"><div class="bubble">' + GUIDE_HTML + '</div></div>' +
+        (PROFILE_PROMPT_HTML ? '<div class="msg-row assistant"><div class="bubble">' + PROFILE_PROMPT_HTML + '</div></div>' : '');
       data.turns.forEach((t, idx) => {
         const isLastUser = t.role === "user" && idx === data.turns.length - 1;
         appendMessage(t.role, t.text, isLastUser);

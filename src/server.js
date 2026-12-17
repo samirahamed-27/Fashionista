@@ -165,6 +165,7 @@ export function createApp(config = {}) {
       const text = String(body.text || "");
       if (/^refresh$/i.test(text.trim())) {
         turns.clear(userId);
+        closet.clearHistory(userId);
         sendJson(res, 200, {
           ok: true,
           userId,

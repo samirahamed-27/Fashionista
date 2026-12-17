@@ -698,10 +698,34 @@ export class ClosetStore {
     };
   }
 
+  clearHistory(userId) {
+    const user = this.getOrCreateUser(userId);
+    user.history = [];
+    user.lastOccasion = null;
+    user.pendingCategoryItem = null;
+    user.pendingOutfitPhoto = null;
+  }
+
   /**
-   * Handle an incoming message for a specific isolated userId.
+   * Handle an incoming message for a specific isolated userId and retain session history.
    */
-  async handleMessage({
+  async handleMessage(params) {
+    const user = this.getOrCreateUser(params.userId);
+    const result = await this._processMessage(params);
+    const userLabel = String(params.text || "").trim() || (params.imageDataUrl || params.attachments?.length ? "[uploaded photo]" : "");
+    if (result?.reply && userLabel) {
+      user.history.push(
+        { role: "user", text: userLabel },
+        { role: "assistant", text: result.reply }
+      );
+      if (user.history.length > 40) {
+        user.history = user.history.slice(-40);
+      }
+    }
+    return result;
+  }
+
+  async _processMessage({
     userId,
     text = "",
     attachments = [],
@@ -1122,7 +1146,7 @@ export class ClosetStore {
     }
 
     // Delegate natural-language occasion, inspo, and follow-up requests to the AI stylist
-    const result = await runStylistAgent({
+    return runStylistAgent({
       text: promptText,
       userItems: user.items,
       settings: user.settings,
@@ -1137,12 +1161,5 @@ export class ClosetStore {
         return this.recommendOutfit(userId, occasion);
       },
     });
-
-    if (result?.reply) {
-      user.history.push({ role: "user", text: promptText }, { role: "assistant", text: result.reply });
-      if (user.history.length > 10) user.history = user.history.slice(-10);
-    }
-
-    return result;
   }
 }

@@ -245,7 +245,7 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
     const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const contents = [
-      ...history.slice(-6).map((m) => ({
+      ...history.slice(-20).map((m) => ({
         role: m.role === "assistant" ? "model" : "user",
         parts: [{ text: m.text }],
       })),
@@ -285,7 +285,7 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
     if (!model) throw new Error("Missing model id");
     const messages = [
       { role: "system", content: systemPrompt },
-      ...history.slice(-6).map((m) => ({
+      ...history.slice(-20).map((m) => ({
         role: m.role === "assistant" ? "assistant" : "user",
         content: m.text,
       })),
