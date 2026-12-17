@@ -8,7 +8,7 @@ import {
   runStylistAgent,
 } from "./stylist.js";
 import { AESTHETIC_PLAYBOOK, detectAestheticVibe, recreateAestheticFromCloset } from "./inspo.js";
-import { CATEGORY_LABELS, getBodyProportionGuidance } from "./fashion-theory.js";
+import { CATEGORY_LABELS, filterClosetForProfile, getBodyProportionGuidance } from "./fashion-theory.js";
 
 /**
  * Fashionista private closet store & occasion-based outfit recommender.
@@ -263,9 +263,13 @@ const TEST_WARDROBE_50 = [
   "[SIMULATED SAMPLE] Ivory silk camisole",
   "[SIMULATED SAMPLE] Olive fitted corset top",
   "[SIMULATED SAMPLE] Grey fleece zip hoodie",
-  // Bottoms (9)
+  "[SIMULATED SAMPLE] Charcoal boxy camp-collar shirt",
+  "[SIMULATED SAMPLE] Cream waffle-knit henley",
+  "[SIMULATED SAMPLE] Black heavyweight boxy tee",
+  // Bottoms (11)
   "[SIMULATED SAMPLE] Dark olive chinos",
   "[SIMULATED SAMPLE] Dark indigo wide-leg jeans",
+  "[SIMULATED SAMPLE] Stone straight-leg carpenter pants",
   "[SIMULATED SAMPLE] Charcoal pleated trousers",
   "[SIMULATED SAMPLE] Beige patchwork cargo pants",
   "[SIMULATED SAMPLE] Vintage blue denim jorts",
@@ -279,6 +283,7 @@ const TEST_WARDROBE_50 = [
   "[SIMULATED SAMPLE] Cream ribbed leg warmers",
   "[SIMULATED SAMPLE] White lace-trim knee-high socks",
   "[SIMULATED SAMPLE] Black opaque thermal tights",
+  "[SIMULATED SAMPLE] Black ribbed crew socks",
   // Outerwear (7)
   "[SIMULATED SAMPLE] Navy tailored wool blazer",
   "[SIMULATED SAMPLE] Black leather biker jacket",
@@ -287,6 +292,8 @@ const TEST_WARDROBE_50 = [
   "[SIMULATED SAMPLE] Vintage washed denim jacket",
   "[SIMULATED SAMPLE] Charcoal wool overcoat",
   "[SIMULATED SAMPLE] Olive nylon bomber jacket",
+  "[SIMULATED SAMPLE] Sage linen overshirt",
+  "[SIMULATED SAMPLE] Tan suede bomber jacket",
   // One-pieces (4)
   "[SIMULATED SAMPLE] Black silk slip dress",
   "[SIMULATED SAMPLE] Navy tailored jumpsuit",
@@ -299,6 +306,7 @@ const TEST_WARDROBE_50 = [
   "[SIMULATED SAMPLE] Black leather Mary Janes",
   "[SIMULATED SAMPLE] Silver leather ballet flats",
   "[SIMULATED SAMPLE] Beige suede Chelsea boots",
+  "[SIMULATED SAMPLE] Black leather derby shoes",
   "[SIMULATED SAMPLE] Black kitten heels",
   // Bags (4)
   "[SIMULATED SAMPLE] Black leather crossbody bag",
@@ -479,10 +487,11 @@ export class ClosetStore {
       };
     }
 
+    const profileItems = filterClosetForProfile(user.items, user.profile);
     const matchesOccasion = (item) =>
       item.tags.some((t) => occasionRule.tags.includes(t));
 
-    const matchingItems = user.items.filter(matchesOccasion);
+    const matchingItems = profileItems.filter(matchesOccasion);
     if (matchingItems.length === 0) {
       return {
         ok: false,
@@ -547,19 +556,19 @@ export class ClosetStore {
       };
 
       const onePiece = allowOnePiece ? pickByCategory("onepiece", matchingItems, warmer, dressier) : null;
-      const top = onePiece ? null : (pickByCategory("top", matchingItems, warmer, dressier) || pickByCategory("top", user.items, warmer, dressier));
-      const bottom = onePiece ? null : (pickByCategory("bottom", matchingItems, false, dressier) || pickByCategory("bottom", user.items, false, dressier));
+      const top = onePiece ? null : (pickByCategory("top", matchingItems, warmer, dressier) || pickByCategory("top", profileItems, warmer, dressier));
+      const bottom = onePiece ? null : (pickByCategory("bottom", matchingItems, false, dressier) || pickByCategory("bottom", profileItems, false, dressier));
       const legwear = (onePiece || /(skirt|shorts|skort|jorts|dress)/i.test(bottom?.label || "") || warmer)
-        ? pickByCategory("legwear", user.items, warmer, dressier)
+        ? pickByCategory("legwear", profileItems, warmer, dressier)
         : null;
-      const shoes = pickByCategory("shoes", matchingItems, false, dressier) || pickByCategory("shoes", user.items, false, dressier);
+      const shoes = pickByCategory("shoes", matchingItems, false, dressier) || pickByCategory("shoes", profileItems, false, dressier);
       const outerwear = (!includeOuterwear || cooler)
         ? null
         : warmer
-          ? pickByCategory("outerwear", user.items, true, dressier) || pickByCategory("outerwear", user.items)
+          ? pickByCategory("outerwear", profileItems, true, dressier) || pickByCategory("outerwear", profileItems)
           : pickByCategory("outerwear", matchingItems, false, dressier);
-      const bag = pickByCategory("bag", user.items, false, dressier);
-      const accessory = pickByCategory("accessory", user.items, false, dressier);
+      const bag = pickByCategory("bag", profileItems, false, dressier);
+      const accessory = pickByCategory("accessory", profileItems, false, dressier);
 
       return onePiece
         ? [onePiece, legwear, outerwear, shoes, bag, accessory].filter(Boolean)
@@ -831,11 +840,12 @@ export class ClosetStore {
     }
 
     if (/^(closet|list|my clothes)$/i.test(trimmed)) {
-      if (user.items.length === 0) {
+      const visibleItems = filterClosetForProfile(user.items, user.profile);
+      if (visibleItems.length === 0) {
         return { reply: "Your private closet has 0 items. Send a photo or type 'photo: white shirt' to add one." };
       }
       const grouped = {};
-      for (const item of user.items) {
+      for (const item of visibleItems) {
         const label = CATEGORY_LABELS[item.category] || "Other";
         if (!grouped[label]) grouped[label] = [];
         grouped[label].push(`${item.label} [${item.color || "neutral"}, ${item.texture || "cotton"}]`);
@@ -843,7 +853,7 @@ export class ClosetStore {
       const sections = Object.entries(grouped)
         .map(([cat, names]) => `${cat}:\n${names.map((n) => `- ${n}`).join("\n")}`)
         .join("\n\n");
-      return { reply: `Your private closet (${user.items.length} items):\n\n${sections}` };
+      return { reply: `Your private closet (${visibleItems.length} items):\n\n${sections}` };
     }
 
     if (/^(remove:|delete:)/i.test(trimmed)) {
@@ -1087,7 +1097,8 @@ export class ClosetStore {
     if (!hasExternalAI) {
       if (/^(vibe:|inspo:|recreate:)/i.test(trimmed)) {
         const aesthetic = detectAestheticVibe(promptText) || AESTHETIC_PLAYBOOK.old_money;
-        return recreateAestheticFromCloset({ aesthetic, userItems: user.items, settings: user.settings });
+        const profileItems = filterClosetForProfile(user.items, user.profile);
+        return recreateAestheticFromCloset({ aesthetic, userItems: profileItems, settings: user.settings });
       }
       if (user.lastOccasion && /(warmer|cold|chilly|layer|jacket)/i.test(trimmed)) {
         return this.recommendOutfit(userId, user.lastOccasion, { warmer: true });
@@ -1112,8 +1123,9 @@ export class ClosetStore {
       history: user.history,
       recommendForOccasion: (occasion) => {
         const aesthetic = detectAestheticVibe(promptText);
+        const profileItems = filterClosetForProfile(user.items, user.profile);
         if (aesthetic) {
-          return recreateAestheticFromCloset({ aesthetic, userItems: user.items, settings: user.settings });
+          return recreateAestheticFromCloset({ aesthetic, userItems: profileItems, settings: user.settings });
         }
         return this.recommendOutfit(userId, occasion);
       },

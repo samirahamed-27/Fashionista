@@ -958,7 +958,7 @@ describe("Fashionista iMessage Stylist", () => {
       const onData = await onRes.json();
       assert.equal(onData.ok, true);
       assert.equal(onData.enabled, true);
-      assert.equal(onData.itemCount, 52);
+      assert.equal(onData.itemCount, 60);
 
       // 3. Turn OFF test closet -> only user's custom hoodie remains
       const offRes = await fetch(`${baseUrl}/api/test-closet`, {
@@ -1010,6 +1010,46 @@ describe("Fashionista iMessage Stylist", () => {
       assert.notEqual(dateData.reply, bdayData.reply);
       assert.notEqual(bdayData.reply, officeData.reply);
       assert.notEqual(dateData.reply, officeData.reply);
+    });
+  });
+
+  it("reads user profile before suggesting and never suggests womenswear for a male profile", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "male_profile_user";
+
+      await fetch(`${baseUrl}/api/profile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId,
+          profile: {
+            gender: "male",
+            age: "27",
+            height: "5'8",
+            weight: "75kg",
+            bodyType: "skinny fat",
+            detailedBodyType: "big belly, short shoulders, slim arms",
+            styleGoal: "trendy, flattering fits",
+          },
+        }),
+      });
+
+      const closetRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "closet", useTestCloset: true }),
+      });
+      const closetData = await closetRes.json();
+      assert.doesNotMatch(closetData.reply, /\b(lace-trim|knee-high|hobo bag|shoulder bag|slip dress|mini skirt|stockings|mary janes)\b/i);
+
+      const res = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "friends birthday", useTestCloset: true }),
+      });
+      const data = await res.json();
+      assert.equal(data.ok, true);
+      assert.doesNotMatch(data.reply, /\b(slip dress|mini skirt|midi skirt|stockings|fishnet|lace-trim|knee-high|mary janes|ballet flats|kitten heels|corset|camisole|hobo bag|shoulder bag)\b/i);
     });
   });
 });

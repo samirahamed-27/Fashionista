@@ -82,6 +82,16 @@ export function getBodyProportionGuidance(profile = {}) {
   return tips;
 }
 
+export function filterClosetForProfile(items = [], profile = {}) {
+  const gender = String(profile?.gender || "").trim().toLowerCase();
+  const isMale = /\b(male|man|boy|guy|men|mens)\b/.test(gender) && !/\b(female|woman|girl)\b/.test(gender);
+  if (!isMale) return items;
+
+  const feminineRegex = /\b(slip dress|wrap dress|dress|mini skirt|midi skirt|skirt|skort|corset|camisole|cami|baby tee|crop top|tube top|halter|bodysuit|blouse|peplum|romper|saree|stockings?|tights|fishnets?|pantyhose|leg warmers?|lace-trim|lace|tulle|chiffon|knee-high|thigh-high|mary janes|ballet flats|kitten heels|heels|stilettos|pumps|slingbacks|wedges|claw clip|headband|ribbon|bow|hobo bag|shoulder bag|purse|clutch|wristlet|minaudiere)\b/i;
+  const filtered = items.filter((item) => !item.isSample || !feminineRegex.test(item.label || ""));
+  return filtered.length > 0 ? filtered : items;
+}
+
 export function buildFashionTheoryPrompt(profile = {}) {
   const bodyTips = getBodyProportionGuidance(profile);
   return [

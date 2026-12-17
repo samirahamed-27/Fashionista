@@ -1,5 +1,5 @@
 import { fetchPinterestAndInstaTrends, fetchWebOutfitInspoWithLuxor, isWebInspoQuery } from "./luxor.js";
-import { buildFashionTheoryPrompt, getBodyProportionGuidance, VALID_CATEGORIES } from "./fashion-theory.js";
+import { buildFashionTheoryPrompt, filterClosetForProfile, getBodyProportionGuidance, VALID_CATEGORIES } from "./fashion-theory.js";
 
 /**
  * Fashionista Stylist Agent
@@ -177,9 +177,10 @@ const SERIOUSNESS_PROMPTS = {
 };
 
 async function callExternalLLM({ text, userItems, apiKey, provider, settings = {}, profile = {}, history = [], webInspo = null }) {
+  const filteredItems = filterClosetForProfile(userItems, profile);
   const closetList =
-    userItems.length > 0
-      ? userItems.map((i) => `- ${i.label.replace(/^\[SIMULATED SAMPLE\]\s*/i, "")} (${i.category}, color: ${i.color || "neutral"}, texture: ${i.texture || "cotton"}, tags: ${(i.tags || []).join("/")})`).join("\n")
+    filteredItems.length > 0
+      ? filteredItems.map((i) => `- ${i.label.replace(/^\[SIMULATED SAMPLE\]\s*/i, "")} (${i.category}, color: ${i.color || "neutral"}, texture: ${i.texture || "cotton"}, tags: ${(i.tags || []).join("/")})`).join("\n")
       : "(Closet is currently empty)";
 
   const personalityLine = PERSONALITY_PROMPTS[settings.personality] || PERSONALITY_PROMPTS.bestie;
@@ -222,6 +223,7 @@ async function callExternalLLM({ text, userItems, apiKey, provider, settings = {
     personalityLine,
     humorLine,
     seriousnessLine,
+    "MANDATORY PERSONALIZATION RULE: Always read the User Personal Profile below FIRST before picking any clothes. Strictly respect their gender (e.g., if male, NEVER suggest dresses, skirts, stockings, heels, corsets, or women's footwear), age, height, weight, body type, detailed proportions, usual clothing, and style goal.",
     "Understand the user's occasion, mood, weather, or style inspiration naturally—never require special commands or rigid phrasing.",
     "When recommending an outfit, ONLY use items listed in their Private Closet below (never invent clothes they do not own). If their closet is missing something essential for that occasion, tell them honestly what is missing.",
     "",
