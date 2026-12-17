@@ -703,8 +703,13 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       </div>
 
       <div class="prompts-card">
-        <h2>Try it on the iPhone simulator</h2>
-        <p>Pre-loaded with sample closet items for this browser session. Tap a quick text or type anything in the iMessage bar.</p>
+        <div class="top-bar" style="margin-bottom:6px;">
+          <h2 style="margin:0;">Try it on the iPhone simulator</h2>
+          <button id="test-closet-toggle" class="theme-toggle" type="button" aria-pressed="false" onclick="toggleTestCloset()">
+            <span id="test-closet-label">Test Closet (51 items): Off</span>
+          </button>
+        </div>
+        <p id="test-closet-status">Using only the clothes you add. Turn on Test Closet to try 51 varied items across all 8 categories.</p>
         <div class="samples">
           <button class="chip" type="button" onclick="sendSample('friends birthday')">friends birthday</button>
           <button class="chip" type="button" onclick="sendSample('date night')">date night</button>
@@ -1074,6 +1079,41 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
 
     loadSavedProfile();
 
+    let testClosetEnabled = false;
+    try {
+      testClosetEnabled = localStorage.getItem("fashionista_test_closet") === "true";
+    } catch {}
+
+    function syncTestClosetUI() {
+      const btn = document.getElementById("test-closet-toggle");
+      const label = document.getElementById("test-closet-label");
+      const status = document.getElementById("test-closet-status");
+      if (btn) btn.setAttribute("aria-pressed", testClosetEnabled ? "true" : "false");
+      if (label) label.textContent = testClosetEnabled ? "Test Closet (51 items): On" : "Test Closet (51 items): Off";
+      if (status) {
+        status.textContent = testClosetEnabled
+          ? "Test Closet ON — 51 sample pieces loaded across all 8 categories (plus any clothes you add)."
+          : "Test Closet OFF — using only the clothes you add.";
+      }
+    }
+
+    async function toggleTestCloset() {
+      testClosetEnabled = !testClosetEnabled;
+      try {
+        localStorage.setItem("fashionista_test_closet", testClosetEnabled ? "true" : "false");
+      } catch {}
+      syncTestClosetUI();
+      try {
+        await fetch("/api/test-closet", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId: sessionId, enabled: testClosetEnabled }),
+        });
+      } catch {}
+    }
+
+    syncTestClosetUI();
+
     const initialGuideEl = document.getElementById("welcome-guide-bubble");
     const GUIDE_HTML = initialGuideEl ? initialGuideEl.innerHTML : "Messages cleared! Tell me where you're headed or ask any fashion question.";
     const initialProfileEl = document.getElementById("welcome-profile-bubble");
@@ -1102,7 +1142,7 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
             chatId: sessionId,
             text,
             imageDataUrl,
-            seedSamples: true,
+            useTestCloset: testClosetEnabled,
             settings: getSelectedSettings(),
             profile: getProfileFormValues()
           })

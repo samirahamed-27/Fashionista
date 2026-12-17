@@ -117,6 +117,33 @@ export function createApp(config = {}) {
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/api/test-closet") {
+      const chatId = url.searchParams.get("chatId") || "web_default";
+      const userId = hashPersonId(chatId, hashSecret);
+      sendJson(res, 200, {
+        ok: true,
+        enabled: closet.getTestClosetEnabled(userId),
+        itemCount: closet.getOrCreateUser(userId).items.length,
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/test-closet") {
+      const raw = await readBody(req);
+      let body;
+      try {
+        body = JSON.parse(raw || "{}");
+      } catch {
+        sendJson(res, 400, { error: "invalid_json" });
+        return;
+      }
+      const chatId = String(body.chatId || "web_default");
+      const userId = hashPersonId(chatId, hashSecret);
+      const result = closet.setTestClosetEnabled(userId, Boolean(body.enabled));
+      sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/api/brain") {
       const raw = await readBody(req);
       let body;
@@ -129,7 +156,9 @@ export function createApp(config = {}) {
 
       const chatId = String(body.chatId || "web_default");
       const userId = hashPersonId(chatId, hashSecret);
-      if (body.seedSamples) {
+      if (typeof body.useTestCloset === "boolean") {
+        closet.setTestClosetEnabled(userId, body.useTestCloset);
+      } else if (body.seedSamples) {
         closet.seedSampleCloset(userId);
       }
 

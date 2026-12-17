@@ -937,4 +937,48 @@ describe("Fashionista iMessage Stylist", () => {
       }
     );
   });
+
+  it("toggles 51-item test closet on and off while preserving user-added items", async () => {
+    await withServer({}, async (baseUrl) => {
+      const chatId = "toggle_test_user";
+
+      // 1. Add a real user item
+      await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "photo: custom emerald hoodie", useTestCloset: false }),
+      });
+
+      // 2. Turn ON 51-item test closet
+      const onRes = await fetch(`${baseUrl}/api/test-closet`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, enabled: true }),
+      });
+      const onData = await onRes.json();
+      assert.equal(onData.ok, true);
+      assert.equal(onData.enabled, true);
+      assert.equal(onData.itemCount, 52);
+
+      // 3. Turn OFF test closet -> only user's custom hoodie remains
+      const offRes = await fetch(`${baseUrl}/api/test-closet`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, enabled: false }),
+      });
+      const offData = await offRes.json();
+      assert.equal(offData.ok, true);
+      assert.equal(offData.enabled, false);
+      assert.equal(offData.itemCount, 1);
+
+      const closetRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "closet", useTestCloset: false }),
+      });
+      const closetData = await closetRes.json();
+      assert.match(closetData.reply, /1 items/i);
+      assert.match(closetData.reply, /custom emerald hoodie/i);
+    });
+  });
 });

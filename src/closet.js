@@ -251,6 +251,68 @@ function explainOutfit(items, occasionRule, { warmer = false, optionIndex = 0 } 
   return combined;
 }
 
+const TEST_WARDROBE_50 = [
+  // Tops (10)
+  "[SIMULATED SAMPLE] White linen button-down shirt",
+  "[SIMULATED SAMPLE] Light blue oxford shirt",
+  "[SIMULATED SAMPLE] Black fitted baby tee",
+  "[SIMULATED SAMPLE] Charcoal knit crewneck sweater",
+  "[SIMULATED SAMPLE] Cream ribbed turtleneck",
+  "[SIMULATED SAMPLE] Sheer black mesh long-sleeve top",
+  "[SIMULATED SAMPLE] Vintage graphic oversized tee",
+  "[SIMULATED SAMPLE] Ivory silk camisole",
+  "[SIMULATED SAMPLE] Olive fitted corset top",
+  "[SIMULATED SAMPLE] Grey fleece zip hoodie",
+  // Bottoms (9)
+  "[SIMULATED SAMPLE] Dark olive chinos",
+  "[SIMULATED SAMPLE] Dark indigo wide-leg jeans",
+  "[SIMULATED SAMPLE] Charcoal pleated trousers",
+  "[SIMULATED SAMPLE] Beige patchwork cargo pants",
+  "[SIMULATED SAMPLE] Vintage blue denim jorts",
+  "[SIMULATED SAMPLE] Black pleated mini skirt",
+  "[SIMULATED SAMPLE] Cream satin midi skirt",
+  "[SIMULATED SAMPLE] Plaid wool mini skirt",
+  "[SIMULATED SAMPLE] Grey parachute track pants",
+  // Legwear (5)
+  "[SIMULATED SAMPLE] Black full-length sheer stockings",
+  "[SIMULATED SAMPLE] Sheer black fishnet tights",
+  "[SIMULATED SAMPLE] Cream ribbed leg warmers",
+  "[SIMULATED SAMPLE] White lace-trim knee-high socks",
+  "[SIMULATED SAMPLE] Black opaque thermal tights",
+  // Outerwear (7)
+  "[SIMULATED SAMPLE] Navy tailored wool blazer",
+  "[SIMULATED SAMPLE] Black leather biker jacket",
+  "[SIMULATED SAMPLE] Beige belted trench coat",
+  "[SIMULATED SAMPLE] Oversized brown corduroy shacket",
+  "[SIMULATED SAMPLE] Vintage washed denim jacket",
+  "[SIMULATED SAMPLE] Charcoal wool overcoat",
+  "[SIMULATED SAMPLE] Olive nylon bomber jacket",
+  // One-pieces (4)
+  "[SIMULATED SAMPLE] Black silk slip dress",
+  "[SIMULATED SAMPLE] Navy tailored jumpsuit",
+  "[SIMULATED SAMPLE] Cream linen wrap dress",
+  "[SIMULATED SAMPLE] Charcoal tailored two-piece suit",
+  // Shoes (7)
+  "[SIMULATED SAMPLE] White leather sneakers",
+  "[SIMULATED SAMPLE] Brown suede loafers",
+  "[SIMULATED SAMPLE] Black chunky combat boots",
+  "[SIMULATED SAMPLE] Black leather Mary Janes",
+  "[SIMULATED SAMPLE] Silver leather ballet flats",
+  "[SIMULATED SAMPLE] Beige suede Chelsea boots",
+  "[SIMULATED SAMPLE] Black kitten heels",
+  // Bags (4)
+  "[SIMULATED SAMPLE] Black leather crossbody bag",
+  "[SIMULATED SAMPLE] Tan canvas tote bag",
+  "[SIMULATED SAMPLE] Silver metallic shoulder bag",
+  "[SIMULATED SAMPLE] Brown suede hobo bag",
+  // Accessories (5)
+  "[SIMULATED SAMPLE] Black leather belt with silver buckle",
+  "[SIMULATED SAMPLE] Silver metal layered necklace",
+  "[SIMULATED SAMPLE] Tortoiseshell rectangular sunglasses",
+  "[SIMULATED SAMPLE] Charcoal wool beanie",
+  "[SIMULATED SAMPLE] Pearl claw clip",
+];
+
 export class ClosetStore {
   constructor() {
     // Map<userId, { started: boolean, items: Array, lastOccasion: object|null, offset: number }>
@@ -268,6 +330,7 @@ export class ClosetStore {
         pendingCategoryItem: null,
         pendingOutfitPhoto: null,
         lastPhoto: null,
+        testClosetEnabled: false,
         settings: {
           humor: "medium",
           seriousness: "balanced",
@@ -333,7 +396,7 @@ export class ClosetStore {
 
   seedSampleCloset(userId) {
     const user = this.getOrCreateUser(userId);
-    if (user.items.length > 0) return;
+    if (user.items.some((i) => i.isSample)) return;
     const samples = [
       "[SIMULATED SAMPLE] White linen button-down shirt",
       "[SIMULATED SAMPLE] Light blue oxford shirt",
@@ -345,8 +408,31 @@ export class ClosetStore {
       "[SIMULATED SAMPLE] Charcoal crewneck sweater",
     ];
     for (const desc of samples) {
-      this.addItem(userId, desc);
+      this.addItem(userId, desc, 0, { isSample: true });
     }
+  }
+
+  getTestClosetEnabled(userId) {
+    return Boolean(this.getOrCreateUser(userId).testClosetEnabled);
+  }
+
+  setTestClosetEnabled(userId, enabled) {
+    const user = this.getOrCreateUser(userId);
+    user.testClosetEnabled = Boolean(enabled);
+    if (user.testClosetEnabled) {
+      const existingLabels = new Set(user.items.map((i) => i.label));
+      for (const desc of TEST_WARDROBE_50) {
+        if (!existingLabels.has(desc)) {
+          this.addItem(userId, desc, 0, { isSample: true });
+        }
+      }
+    } else {
+      user.items = user.items.filter((i) => !i.isSample);
+    }
+    return {
+      enabled: user.testClosetEnabled,
+      itemCount: user.items.length,
+    };
   }
 
   addItem(userId, rawDescription, attachmentCount = 0, overrides = {}) {
@@ -366,6 +452,7 @@ export class ClosetStore {
       color,
       texture,
       tags,
+      isSample: Boolean(overrides.isSample),
       hasPhoto: attachmentCount > 0 || /^photo:/i.test(rawDescription),
     };
     user.items.push(item);
