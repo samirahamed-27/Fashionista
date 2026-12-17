@@ -1050,6 +1050,15 @@ describe("Fashionista iMessage Stylist", () => {
       const data = await res.json();
       assert.equal(data.ok, true);
       assert.doesNotMatch(data.reply, /\b(slip dress|mini skirt|midi skirt|stockings|fishnet|lace-trim|knee-high|mary janes|ballet flats|kitten heels|corset|camisole|hobo bag|shoulder bag)\b/i);
+
+      // Date night should not force a bag when not needed
+      const dateRes = await fetch(`${baseUrl}/api/brain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, text: "date night", useTestCloset: true }),
+      });
+      const dateData = await dateRes.json();
+      assert.doesNotMatch(dateData.reply, /^Bag:/m);
     });
   });
 });

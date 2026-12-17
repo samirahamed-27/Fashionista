@@ -555,20 +555,27 @@ export class ClosetStore {
         return chosen;
       };
 
+      const isDaytimeOrCarry = /(office|work|meeting|travel|trip|coffee|brunch|casual|errand|gym)/i.test(occasionRule.label);
+      const isNightOrMinimal = /(date|dinner|wedding|party|night|gym)/i.test(occasionRule.label);
+
       const onePiece = allowOnePiece ? pickByCategory("onepiece", matchingItems, warmer, dressier) : null;
       const top = onePiece ? null : (pickByCategory("top", matchingItems, warmer, dressier) || pickByCategory("top", profileItems, warmer, dressier));
       const bottom = onePiece ? null : (pickByCategory("bottom", matchingItems, false, dressier) || pickByCategory("bottom", profileItems, false, dressier));
-      const legwear = (onePiece || /(skirt|shorts|skort|jorts|dress)/i.test(bottom?.label || "") || warmer)
+      const legwear = (onePiece || /(skirt|shorts|skort|jorts|dress)/i.test(bottom?.label || "") || warmer || /ski|winter/i.test(occasionRule.label))
         ? pickByCategory("legwear", profileItems, warmer, dressier)
         : null;
       const shoes = pickByCategory("shoes", matchingItems, false, dressier) || pickByCategory("shoes", profileItems, false, dressier);
-      const outerwear = (!includeOuterwear || cooler)
+      const outerwear = (!includeOuterwear || cooler || /gym|workout/i.test(occasionRule.label))
         ? null
         : warmer
           ? pickByCategory("outerwear", profileItems, true, dressier) || pickByCategory("outerwear", profileItems)
           : pickByCategory("outerwear", matchingItems, false, dressier);
-      const bag = pickByCategory("bag", profileItems, false, dressier);
-      const accessory = pickByCategory("accessory", profileItems, false, dressier);
+      const bag = (isDaytimeOrCarry && (offset % 2 === 0 || /office|work|travel|trip/i.test(occasionRule.label)))
+        ? pickByCategory("bag", profileItems, false, dressier)
+        : null;
+      const accessory = (!/gym|workout/i.test(occasionRule.label) && (!isNightOrMinimal || offset % 2 === 0))
+        ? pickByCategory("accessory", profileItems, false, dressier)
+        : null;
 
       return onePiece
         ? [onePiece, legwear, outerwear, shoes, bag, accessory].filter(Boolean)
