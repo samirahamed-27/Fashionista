@@ -399,7 +399,6 @@ export function renderCompanionPage({ phoneE164, realRepliesEnabled, projectSlug
       min-height: 0;
       overflow-y: auto;
       -webkit-overflow-scrolling: touch;
-      padding: 14px 12px 10px;
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -1273,18 +1272,21 @@ Just reply in your own words — a paragraph or quick notes like <em>"27 male, 5
     }
 
     async function refreshTurns() {
-      const res = await fetch("/api/turns?chatId=" + encodeURIComponent(sessionId));
-      const data = await res.json();
-      if (!data.turns || data.turns.length === 0) return;
-      const thread = document.getElementById("chat-thread");
-      thread.innerHTML =
-        '<div class="chat-date">iMessage · Today</div>' +
-        '<div class="msg-row assistant"><div class="bubble">' + GUIDE_HTML + '</div></div>' +
-        (PROFILE_PROMPT_HTML ? '<div class="msg-row assistant"><div class="bubble">' + PROFILE_PROMPT_HTML + '</div></div>' : '');
-      data.turns.forEach((t, idx) => {
-        const isLastUser = t.role === "user" && idx === data.turns.length - 1;
-        appendMessage(t.role, t.text, isLastUser);
-      });
+      try {
+        const res = await fetch("/api/turns?chatId=" + encodeURIComponent(sessionId));
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data.turns || data.turns.length === 0) return;
+        const thread = document.getElementById("chat-thread");
+        thread.innerHTML =
+          '<div class="chat-date">iMessage · Today</div>' +
+          '<div class="msg-row assistant"><div class="bubble">' + GUIDE_HTML + '</div></div>' +
+          (PROFILE_PROMPT_HTML ? '<div class="msg-row assistant"><div class="bubble">' + PROFILE_PROMPT_HTML + '</div></div>' : '');
+        data.turns.forEach((t, idx) => {
+          const isLastUser = t.role === "user" && idx === data.turns.length - 1;
+          appendMessage(t.role, t.text, isLastUser);
+        });
+      } catch {}
     }
 
     document.getElementById("demo-form").addEventListener("submit", (e) => {

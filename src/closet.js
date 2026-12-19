@@ -8,7 +8,7 @@ import {
   runStylistAgent,
 } from "./stylist.js";
 import { AESTHETIC_PLAYBOOK, detectAestheticVibe, recreateAestheticFromCloset } from "./inspo.js";
-import { CATEGORY_LABELS, filterClosetForProfile, getBodyProportionGuidance } from "./fashion-theory.js";
+import { CATEGORY_LABELS, filterClosetForProfile } from "./fashion-theory.js";
 
 /**
  * Fashionista private closet store & occasion-based outfit recommender.
@@ -64,39 +64,6 @@ const CATEGORY_KEYWORDS = {
     "brooch", "anklet", "sunglasses", "shades", "glasses", "headband",
     "claw clip", "scrunchie", "ribbon", "bow", "watch", "wallet", "tie",
   ],
-};
-
-const OCCASION_RULES = {
-  wedding: {
-    tags: ["formal", "smart"],
-    label: "wedding",
-    fallbackTip: "text a photo of a blazer, dress, or formal shoes to unlock wedding outfits",
-  },
-  date: {
-    tags: ["smart", "casual", "evening"],
-    label: "date night",
-    fallbackTip: "text a photo of a nice top, dress, or jacket to build your date-night look",
-  },
-  office: {
-    tags: ["formal", "smart", "work"],
-    label: "office / meeting",
-    fallbackTip: "text a photo of a button-down shirt, blazer, or trousers",
-  },
-  casual: {
-    tags: ["casual", "everyday"],
-    label: "casual hangout",
-    fallbackTip: "text a photo of a t-shirt, jeans, or sneakers",
-  },
-  gym: {
-    tags: ["athletic", "sport"],
-    label: "gym / workout",
-    fallbackTip: "text a photo of athletic wear or running shoes",
-  },
-  ski: {
-    tags: ["winter", "snow", "thermal"],
-    label: "ski trip",
-    fallbackTip: "text a photo of a winter parka, thermal top, or snow boots",
-  },
 };
 
 const COLOR_KEYWORDS = [
@@ -171,26 +138,8 @@ function inferTags(description, category) {
   return [...tags];
 }
 
-function detectOccasion(text) {
-  const lower = text.toLowerCase();
-  if (/(wedding|reception|gala)/.test(lower)) return OCCASION_RULES.wedding;
-  if (/(date|dinner|anniversary|party|night out)/.test(lower)) return OCCASION_RULES.date;
-  if (/(office|work|meeting|interview|presentation)/.test(lower)) return OCCASION_RULES.office;
-  if (/(gym|workout|run|fitness)/.test(lower)) return OCCASION_RULES.gym;
-  if (/(ski|snow|mountain|blizzard)/.test(lower)) return OCCASION_RULES.ski;
-  if (/(coffee|casual|brunch|weekend|errand|hangout)/.test(lower)) return OCCASION_RULES.casual;
-  return null;
-}
-
 function cleanDisplayLabel(label) {
   return String(label || "").replace(/^\[SIMULATED SAMPLE\]\s*/i, "").trim();
-}
-
-function formatItemList(items) {
-  const labels = items.map((i) => cleanDisplayLabel(i.label));
-  if (labels.length === 1) return labels[0];
-  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
-  return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
 }
 
 function formatOutfitBreakdown(items) {
