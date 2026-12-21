@@ -94,7 +94,7 @@ flowchart TD
 
 ---
 
-## Top 5 Frequently Asked Questions (FAQ)
+## Top 10 Frequently Asked Questions (FAQ)
 
 ### 1. How does Fashionista know what clothes I own without making items up?
 You add your clothes by uploading photos (using `+` in the web simulator or MMS on iMessage), typing `photo: <item>`, or toggling the 51-item Test Closet in the simulator. Vision tagging (`analyzeClothingImageWithGemini` and `analyzeOutfitBreakdownWithGemini` in `src/stylist.js`) classifies each piece across 8 categories (`top`, `bottom`, `legwear`, `outerwear`, `onepiece`, `shoes`, `bag`, `accessory`) with color and texture metadata, and outfit recommendations only select from your saved closet (`src/closet.js` / `src/db/closet-repository.ts`).
@@ -110,3 +110,18 @@ You can fill out the Personal Style & Body Profile card (`GET`/`POST /api/profil
 
 ### 5. What happens when I upload a full-outfit photo or ask for trip packing?
 In the iMessage/simulator server (`src/closet.js`), uploading a multi-piece outfit lets you choose between breaking it down into individual saved closet pieces (`save`) or getting a full fit critique (`review`). In the Wardrobe & Vector Foundation server (`src/api/server.ts`, `src/services/stylist-enrichment.ts`), uploaded photos are cropped into transparent PNG cutouts (`SharpCutoutProcessor`), outfit and trip-packing requests incorporate Open-Meteo forecasts (`src/services/weather.ts`) plus a 48-hour hero item cooldown, and `SharpOutfitCardComposer` builds 1080x1350 flat-lay or Trip Capsule PNG cards.
+
+### 6. Can I customize how the stylist talks to me?
+Yes. In the Stylist Settings panel on the web UI (`GET`/`POST /api/settings` in `src/server.js`) or directly in chat (`src/closet.js`), you can set `personality` (`bestie`, `editor`, `minimalist`, `hype`), `humor` (`low`, `medium`, `high`), and `seriousness` (`chill`, `balanced`, `strict`) for your session.
+
+### 7. How can I adjust an outfit without starting over?
+After receiving an outfit, send `warmer`, `cooler`, `dressier`, or `swap` in the iMessage/web simulator (`src/closet.js`) to add warmth, lighten layers, dress it up, or rotate pieces. In the Wardrobe & Vector API (`src/services/stylist-enrichment.ts`), you can also do instant swaps, lock in an outfit with `wearing this`, or send `skip` negative feedback to filter out pieces you didn't like.
+
+### 8. How does Fashionista pull Pinterest and Instagram outfit trends?
+When you ask for a vibe (`vibe: old money`, `korean minimal`, `streetwear`, `coastal linen`, `monochrome`) or mention Pinterest/Instagram/Reels/OOTD/GRWM (`isWebInspoQuery` in `src/luxor.js`), Fashionista runs trend searches inside an isolated Luxor Linux sandbox (`fetchWebOutfitInspoWithLuxor` when `LUXOR_API_KEY` is set) or a 15-minute cached fallback (`fetchPinterestAndInstaTrends`). Without external keys, `recreateAestheticFromCloset` (`src/inspo.js`) recreates the vibe locally—always using only items in your closet.
+
+### 9. What is the difference between `npm start` and `npm run start:wardrobe`?
+`npm start` launches the Node HTTP server (`src/server.js`) with in-memory per-user closets, the iPhone simulator UI (`src/ui.js`), Linq webhooks, and optional Gemini/OpenAI/Nebius/Luxor calls—no database required. `npm run start:wardrobe` runs the compiled Hono + PostgreSQL + pgvector server (`src/api/server.ts`) with persistent embeddings (`migrations/001_init.sql`–`003`), Sharp PNG cutout and flat-lay card generation, Open-Meteo forecasts, and optional Stripe Pro Audit routes.
+
+### 10. How are uploaded garment images stored and how do I reset a session?
+In the Wardrobe API, `STORAGE_PROVIDER=local` stores transparent PNG cutouts under `./data/cutouts` and serves them via `GET /cutouts/*` (`src/api/app.ts`), while `supabase` and `s3` storage providers are also supported via `.env`. You can initialize Postgres tables with `npm run db:migrate` (`scripts/migrate.ts`), and in chat you can text `refresh` (or tap `↻` in the simulator) anytime to clear your active conversation turns and history.
