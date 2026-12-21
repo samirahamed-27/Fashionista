@@ -2,7 +2,35 @@
 
 **Fashionista** is a privacy-first personal AI outfit stylist delivered through an interactive iPhone iMessage web simulator and live Linq iMessage integration. By uploading clothing or outfit photos, toggling a 51-item test closet, and describing your body proportions and style goals in plain English, the website builds occasion-ready outfits, multi-day weather-aware trip capsules, and outfit reviews strictly from pieces you already own—combining fashion theory (60-30-10 color rule, Rule of Thirds, Sandwich Method, texture contrast, and Gen-Z layering) with live Pinterest and Instagram trend inspiration while keeping every user's closet, profile, and chat history isolated via HMAC-SHA256 hashing and PII redaction.
 
-## 1. Main iMessage & Web Simulator Flow (`npm start` / `src/server.js`)
+---
+
+## Codebase Walkthrough (In Execution Sequence)
+
+### Part A: Main iMessage & Web Simulator (`npm start`)
+1. **Server Entry & Routing (`src/server.js`)** — Starts the HTTP server (`createApp`), serves the web page (`GET /`), health check (`GET /api/health`), session turn/settings/profile/test-closet endpoints, web chat requests (`POST /api/brain`), and live iMessage webhooks (`POST /api/webhooks/linq`).
+2. **Web UI & iPhone Simulator (`src/ui.js`)** — Renders the browser companion page (`renderCompanionPage`) with Dark / Ivory Black & White theme toggle, Stylist Settings, Personal Style & Body Profile form, 51-item Test Closet toggle, `+` photo upload/resize, and live session transcript sync.
+3. **Security & Privacy Isolation (`src/security.js`, `src/linq.js`)** — `verifyLinqWebhook` verifies Linq HMAC-SHA256 webhook signatures and a 300-second replay window; `parseInboundLinqEvent` extracts inbound text/media and skips echoes; `hashPersonId` converts every `chatId` or sender handle into an isolated `u_<24hex>` ID.
+4. **Closet & Command Router (`src/closet.js`)** — `ClosetStore.handleMessage` processes commands (`START`, `help`, `profile`, `settings`, `closet`, `remove:`), detects natural-language profiles (`looksLikeProfileInput`), routes uploaded photos (single-item tagging, unsure-category follow-up, multi-piece `save` breakdown vs. `review`), and manages the 8-category closet + 51-item test wardrobe.
+5. **AI Stylist, Trends & Fashion Theory (`src/stylist.js`, `src/luxor.js`, `src/fashion-theory.js`, `src/inspo.js`)** — `runStylistAgent` checks for live Pinterest/Instagram trend queries (`fetchWebOutfitInspoWithLuxor` in a Luxor sandbox or cached `fetchPinterestAndInstaTrends`), applies fashion-theory and profile guardrails (`buildFashionTheoryPrompt`, `filterClosetForProfile`, `getBodyProportionGuidance`), calls Nebius/Gemini/OpenAI via `callExternalLLM`, or falls back to local NLU (`inferOccasionFromText`, `recommendOutfit`, `recreateAestheticFromCloset`).
+6. **Turn Redaction & Safe Reply Delivery (`src/turns.js`, `src/linq.js`)** — `TurnMirror.record` strips phone numbers and emails (`redactPii`) before saving turns, and `sendLinqReply` keeps real outbound iMessage replies off unless `LINQ_ENABLE_REAL_REPLIES=true`, `LINQ_API_KEY` is set, and the user has sent `START`.
+
+### Part B: Wardrobe & Vector Foundation (`npm run start:wardrobe`)
+1. **Bootstrap & Config (`src/api/server.ts`, `src/config/env.ts`, `src/types/wardrobe.ts`)** — Loads validated env/DB/Nebius/storage configs (`src/config/env.ts`), shared Zod schemas and TypeScript contracts (`src/types/wardrobe.ts`), and wires all services into the Hono HTTP server.
+2. **API Router & Companion HTML (`src/api/app.ts`, `src/api/companion-ui.ts`)** — Exposes `/health`, `/api/turns`, `/api/closet`, `/v1/wardrobe/ingest`, `/v1/outfits/recommend`, `/api/brain`, `/api/stylist/enrich`, `/v1/stylist/turn`, `/api/stripe/*`, `/api/pro-audit`, and `/cutouts/*`.
+3. **Photo Ingestion & Transparent Cutouts (`src/pipeline/ingest-closet-photo.ts`, `src/ai/vision-tagger.ts`, `src/media/cutout-processor.ts`, `src/storage/storage-provider.ts`)** — Decodes upright images, detects multi-item bounding boxes with `NebiusVisionTagger`, crops transparent PNG garment cutouts via `SharpCutoutProcessor`, and stores them in Local, Supabase, or S3 storage.
+4. **Vector Storage & Migrations (`src/ai/embedding-provider.ts`, `src/db/pool.ts`, `src/db/closet-repository.ts`, `migrations/001_init.sql`–`003`)** — Generates canonical garment embeddings (`NebiusEmbeddingProvider`) and stores/queries items, wear cooldowns, outfit logs, trip capsules, and Stripe passes in PostgreSQL + `pgvector`.
+5. **Turn Orchestration, Weather & Planning (`src/services/stylist-turn.ts`, `src/services/stylist-enrichment.ts`, `src/services/weather.ts`, `src/ai/outfit-planner.ts`, `src/ai/outfit-critic.ts`, `src/ai/nebius-client.ts`, `src/services/breeze-client.ts`, `src/services/breeze-bridge.ts`)** — Routes each turn between photo ingestion, outfit critique (`NebiusOutfitCritic`), instant swap / `wearing this` / `skip` feedback, Open-Meteo trip-capsule forecasting, and hybrid pgvector + 48-hour hero-cooldown outfit planning (`NebiusOutfitPlanner`).
+6. **Card Rendering & Optional Pro Audit (`src/services/outfit-card.ts`, `src/services/stripe.ts`)** — `SharpOutfitCardComposer` composes 1080×1350 flat-lay and Trip Capsule PNG cards from garment cutouts, while `StripePassService` handles the optional `$1` Pro Closet Audit pass.
+
+### Part C: Scripts & Tests
+- **Database & Smoke Scripts (`scripts/migrate.ts`, `scripts/smoke-live.ts`)** — Run SQL migrations (`npm run db:migrate`) and verify live end-to-end ingestion + outfit planning (`npm run smoke:live`).
+- **Automated Tests (`test/fashionista.test.js`, `test/wardrobe-foundation.test.ts`)** — Run `npm test` to verify all 38 unit and integration tests across both servers.
+
+---
+
+## Visual Flowcharts
+
+### 1. Main iMessage & Web Simulator Flow (`npm start` / `src/server.js`)
 
 ```mermaid
 flowchart TD
@@ -60,7 +88,7 @@ flowchart TD
 
 ---
 
-## 2. Wardrobe & Vector Foundation Flow (`npm run start:wardrobe` / `src/api/server.ts`)
+### 2. Wardrobe & Vector Foundation Flow (`npm run start:wardrobe` / `src/api/server.ts`)
 
 ```mermaid
 flowchart TD
