@@ -89,3 +89,22 @@ flowchart TD
     REC2 --> CARD
     CARD --> OUT["Return Suggested Text, Items, Missing Piece, Card Media URL & Telemetry"]
 ```
+
+---
+
+## Top 5 Frequently Asked Questions (FAQ)
+
+### 1. How does Fashionista know what clothes I own without making items up?
+You add your clothes by uploading photos (using `+` in the web simulator or MMS on iMessage), typing `photo: <item>`, or toggling the 51-item Test Closet in the simulator. Vision tagging (`analyzeClothingImageWithGemini` and `analyzeOutfitBreakdownWithGemini` in `src/stylist.js`) classifies each piece across 8 categories (`top`, `bottom`, `legwear`, `outerwear`, `onepiece`, `shoes`, `bag`, `accessory`) with color and texture metadata, and outfit recommendations only select from your saved closet (`src/closet.js` / `src/db/closet-repository.ts`).
+
+### 2. Is my closet and chat history kept private from other users?
+Yes. Every session and sender is isolated using an HMAC-SHA256 hash (`hashPersonId` in `src/security.js` / `hashUserId` in `src/config/env.ts` producing `u_<24hex>`). `TurnMirror` (`src/turns.js`) redacts phone numbers and email addresses before storing turns, and live outbound iMessage replies via Linq remain disabled unless `LINQ_ENABLE_REAL_REPLIES=true`, `LINQ_API_KEY` is configured, and the user explicitly texts `START` (`src/linq.js`).
+
+### 3. Can I run and test the app without external AI or payment API keys?
+Yes. When `NEBIUS_API_KEY`, `GEMINI_API_KEY`, or `OPENAI_API_KEY` is set, `runStylistAgent` (`src/stylist.js`) uses the configured LLM (and optional `LUXOR_API_KEY` for live Pinterest/Instagram trend lookups). Without external keys, it falls back to the built-in local NLU stylist (`inferOccasionFromText`, `ClosetStore.recommendOutfit`, `recreateAestheticFromCloset`, and `extractProfileLocally`). Stripe (`src/services/stripe.ts`) is also optional, keeping core styling free when unset.
+
+### 4. How does Fashionista personalize outfits to my body type and style goals?
+You can fill out the Personal Style & Body Profile card (`GET`/`POST /api/profile`) or simply describe yourself in chat (age, gender, height, weight, body type, proportions, usual clothes, and style goal). `src/fashion-theory.js` filters incompatible sample items (`filterClosetForProfile`) and applies body-proportion guidance (`getBodyProportionGuidance`) alongside the 60-30-10 color rule, Rule of Thirds, Sandwich Method, texture contrast, and Gen-Z layering rules.
+
+### 5. What happens when I upload a full-outfit photo or ask for trip packing?
+In the iMessage/simulator server (`src/closet.js`), uploading a multi-piece outfit lets you choose between breaking it down into individual saved closet pieces (`save`) or getting a full fit critique (`review`). In the Wardrobe & Vector Foundation server (`src/api/server.ts`, `src/services/stylist-enrichment.ts`), uploaded photos are cropped into transparent PNG cutouts (`SharpCutoutProcessor`), outfit and trip-packing requests incorporate Open-Meteo forecasts (`src/services/weather.ts`) plus a 48-hour hero item cooldown, and `SharpOutfitCardComposer` builds 1080x1350 flat-lay or Trip Capsule PNG cards.
