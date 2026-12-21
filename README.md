@@ -1,4 +1,6 @@
-# Fashionista — Project Flowcharts
+# Fashionista
+
+**Fashionista** is a privacy-first personal AI outfit stylist delivered through an interactive iPhone iMessage web simulator and live Linq iMessage integration. By uploading clothing or outfit photos, toggling a 51-item test closet, and describing your body proportions and style goals in plain English, the website builds occasion-ready outfits, multi-day weather-aware trip capsules, and outfit reviews strictly from pieces you already own—combining fashion theory (60-30-10 color rule, Rule of Thirds, Sandwich Method, texture contrast, and Gen-Z layering) with live Pinterest and Instagram trend inspiration while keeping every user's closet, profile, and chat history isolated via HMAC-SHA256 hashing and PII redaction.
 
 ## 1. Main iMessage & Web Simulator Flow (`npm start` / `src/server.js`)
 
